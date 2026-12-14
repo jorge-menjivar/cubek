@@ -137,15 +137,28 @@ impl Hardware {
     }
 
     /// The width the engine builds a cube from, whatever the device committed to: sound only
-    /// where no dimension of the space rides `Unit` scope.
+    /// where no unit exchanges anything through its plane.
     ///
-    /// cubek builds `cube_dim.x` from `plane_size_max` and asserts only that the dimensions riding
-    /// `Unit` scope multiply to it. A cut that hands disjoint work to whole planes has no `Unit`
-    /// dimension, so this is the width the launch is going to use rather than a guess about the
-    /// device. Units that share an item and sum across each other need
-    /// [`plane_size`](Self::plane_size) instead.
+    /// cubek builds `cube_dim.x` from this width and asserts only that the dimensions riding
+    /// `Unit` scope multiply to it. The driver may run that row of units as one plane or several,
+    /// or as part of a wider one. A cut that hands disjoint work to whole planes has no `Unit`
+    /// dimension, and units that issue no plane operation and share only what a cube barrier
+    /// orders (their cube's shared memory) may ride `Unit` scope: for either, this is the width the
+    /// launch is going to use rather than a guess about the device. Units that share an item and
+    /// sum across each other through plane operations need [`plane_size`](Self::plane_size)
+    /// instead.
     pub fn dispatch_plane_size(&self) -> u32 {
         self.properties.hardware.plane_size_max.max(1)
+    }
+
+    /// The width a plane of units that exchange nothing through it is launched at, beside
+    /// `planes - 1` others in its cube: as wide as the device dispatches one
+    /// ([`dispatch_plane_size`](Self::dispatch_plane_size)), and no wider than the cube's unit
+    /// budget leaves each. Any width is correct for such units, and this one always spawns.
+    pub fn unit_plane_width(&self, planes: usize) -> u32 {
+        (self.properties.hardware.max_units_per_cube / planes.max(1) as u32)
+            .min(self.dispatch_plane_size())
+            .max(1)
     }
 
     /// The most planes of the width the device dispatches that one cube holds: a cube as full as

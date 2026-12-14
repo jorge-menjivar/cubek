@@ -44,9 +44,31 @@ impl UnitRegistersMatmulRoutine {
     /// The width [`prepare`](Routine::prepare) launches a plane at, beside `planes`
     /// others in a cube.
     pub fn plane_width(hw: &Hardware, planes: usize) -> u32 {
-        (hw.properties.hardware.max_units_per_cube / planes as u32)
-            .min(hw.dispatch_plane_size())
-            .max(1)
+        hw.unit_plane_width(planes)
+    }
+
+    /// The block `microkernel`'s units sum of `problem`, over `space`, on `hw`: its settings'
+    /// block, each side a whole number of the reads of its [`vector_region`](Self::vector_region),
+    /// and a step of `K` as deep as those reads. Shared with the cube staged register routine,
+    /// whose units read their blocks as this routine's do.
+    pub(crate) fn counted_block(
+        hw: &Hardware,
+        problem: &MatmulRoutineProblem,
+        space: &Space,
+        microkernel: &UnitRegistersMicrokernel,
+    ) -> UnitRegistersMicrokernelSettings {
+        let region = BaseRegion::new(
+            &Self::vector_region(hw, problem, space, microkernel),
+            microkernel.region(),
+        );
+        let along = |dimension| {
+            NonZeroUsize::new(region.along(dimension)).expect("a region should reach a value")
+        };
+        UnitRegistersMicrokernelSettings {
+            rows: along(M),
+            columns: along(N),
+            depth: along(K),
+        }
     }
 
     /// The vector region of `problem`, over `space`, on `hw` read as `microkernel` reads it: each
@@ -110,21 +132,6 @@ impl UnitRegistersMatmulRoutineSettings {
         blocks_per_plane: NonZeroUsize::new(32).unwrap(),
         cube_order: CubeOrder::RowMajor,
     };
-
-    /// These settings, each unit's block one `region`.
-    fn counting(&self, region: &BaseRegion) -> Self {
-        let along = |dimension| {
-            NonZeroUsize::new(region.along(dimension)).expect("a region should reach a value")
-        };
-        Self {
-            microkernel: UnitRegistersMicrokernelSettings {
-                rows: along(M),
-                columns: along(N),
-                depth: along(K),
-            },
-            ..*self
-        }
-    }
 
     /// Blocks along `n` per plane. A one-unit plane (CPU runtime) takes the largest divisor of
     /// `n / columns` up to the setting, so no plane's row overhangs `n` and masks its accesses.
@@ -280,10 +287,10 @@ impl Routine for UnitRegistersMatmulRoutine {
         let view = MatmulView::new(problem, UnitRegistersMatmulRoutine::ROWS_KIND)?;
         let item = view.work_item();
         let microkernel = UnitRegistersMicrokernel::best(hw, &item, &settings.microkernel)?;
-        let settings = settings.counting(&BaseRegion::new(
-            &Self::vector_region(hw, problem, &view.space(), &microkernel),
-            microkernel.region(),
-        ));
+        let settings = Self::Settings {
+            microkernel: Self::counted_block(hw, problem, &view.space(), &microkernel),
+            ..*settings
+        };
         let microkernel = UnitRegistersMicrokernel::best(hw, &item, &settings.microkernel)?;
         let planes = settings.planes;
         let plane_width = Self::plane_width(hw, planes.count());

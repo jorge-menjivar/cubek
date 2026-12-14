@@ -137,3 +137,62 @@ mod few_rows_estimates {
         assert_every_estimate_is_whole::<_, CubeShuffleMatmulRoutine>();
     }
 }
+
+/// The cube staged register routine, on an RDNA GPU under Vulkan, which offers no matrix
+/// instruction and commits to no plane width.
+mod staged_registers_estimates {
+    use crate::kernels::{CubeStagedRegistersMatmulRoutine, MatmulRoutineProblem};
+    use cubecl::ir::{ElemType, FloatKind};
+    use cubek_microkernel::matmul::{MatmulLayout, MatmulOperand};
+    use cubek_std::devices;
+    use cubek_std::microkernel::KernelEstimate;
+    use cubek_std::routine::{EstimatedProblem, Routine};
+
+    const F16: ElemType = ElemType::Float(FloatKind::F16);
+
+    /// Every part of its estimate at every setting it lists, on an aligned product, a ragged one
+    /// and a short one, each rhs layout: each owner set its own, and the cubes perform at least
+    /// what the problem asks.
+    #[test]
+    fn every_setting_estimates_whole() {
+        let hw = &devices::rdna_range();
+        let mut prepared = 0;
+        let settings = CubeStagedRegistersMatmulRoutine::settings(hw);
+        assert!(
+            !settings.is_empty(),
+            "it lists its settings without a matrix instruction"
+        );
+        for settings in settings {
+            for (m, n, k) in [(2048, 2048, 6144), (37, 29, 19), (64, 4096, 1024)] {
+                for rhs_layout in [MatmulLayout::Col, MatmulLayout::Row] {
+                    let problem = MatmulRoutineProblem::dense(m, n, k, F16)
+                        .laid(MatmulOperand::Rhs, rhs_layout);
+                    let Ok((blueprint, grid)) =
+                        CubeStagedRegistersMatmulRoutine::prepare(hw, &problem, &settings)
+                    else {
+                        continue;
+                    };
+                    prepared += 1;
+                    let mut estimate = KernelEstimate::from(&grid);
+                    CubeStagedRegistersMatmulRoutine::estimate(
+                        &problem,
+                        &blueprint,
+                        &grid,
+                        &mut estimate,
+                    );
+                    let (staging, cubes) = (estimate.staging.as_ref(), estimate.cubes);
+                    assert!(estimate.work.is_some(), "{settings}: no work");
+                    let staging = staging.unwrap_or_else(|| panic!("{settings}: no staging"));
+                    assert!(
+                        staging.stages > 0 && !staging.reads.is_empty(),
+                        "{settings}"
+                    );
+                    let performed = staging.operations * cubes.expect("a static grid") as f64;
+                    let useful = problem.demand().compute_ops as f64;
+                    assert!(performed >= useful, "{settings}: {performed} < {useful}");
+                }
+            }
+        }
+        assert!(prepared > 0, "no setting of the routine prepares here");
+    }
+}

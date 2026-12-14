@@ -5,7 +5,8 @@ use crate::kernels::plan::MatmulCall;
 use crate::kernels::{
     CubeShuffleMatmulRoutine, CubeShuffleMatmulRoutineSettings, CubeStagedFillerMatmulRoutine,
     CubeStagedFillerMatmulRoutineSettings, CubeStagedMatmulRoutine,
-    CubeStagedMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutine,
+    CubeStagedMatmulRoutineSettings, CubeStagedRegistersMatmulRoutine,
+    CubeStagedRegistersMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutine,
     CubeStagedTmaStoredMatmulRoutineSettings, CubeStagedWgmmaMatmulRoutine,
     CubeStagedWgmmaMatmulRoutineSettings, HypercubeLastArrivalMatmulRoutine,
     HypercubeLastArrivalMatmulRoutineSettings, MatmulRoutine, PlaneShuffleMatmulRoutine,
@@ -26,14 +27,18 @@ pub enum MatmulRoutineSettings {
     CubeStagedFiller(CubeStagedFillerMatmulRoutineSettings),
     CubeStagedTmaStored(CubeStagedTmaStoredMatmulRoutineSettings),
     CubeStagedWgmma(CubeStagedWgmmaMatmulRoutineSettings),
+    CubeStagedRegisters(CubeStagedRegistersMatmulRoutineSettings),
     HypercubeLastArrival(HypercubeLastArrivalMatmulRoutineSettings),
 }
 
 impl MatmulRoutineSettings {
     /// What a rule falls back to where its kernel declines, in order: the staged routine at its
-    /// default, then the routine that asks nothing of the device, which serves any float product.
-    pub const FALLBACK: [Self; 2] = [
+    /// default, then the staged routine of a product no plane contracts with a matrix instruction
+    /// at its own, then the routine that asks nothing of the device, which serves any float
+    /// product.
+    pub const FALLBACK: [Self; 3] = [
         Self::CubeStaged(CubeStagedMatmulRoutineSettings::DEFAULT),
+        Self::CubeStagedRegisters(CubeStagedRegistersMatmulRoutineSettings::DEFAULT),
         Self::UnitRegisters(UnitRegistersMatmulRoutineSettings::DEFAULT),
     ];
 
@@ -57,6 +62,9 @@ impl MatmulRoutineSettings {
             }
             Self::CubeStagedWgmma(settings) => {
                 launch(CubeStagedWgmmaMatmulRoutine, call, &settings)
+            }
+            Self::CubeStagedRegisters(settings) => {
+                launch(CubeStagedRegistersMatmulRoutine, call, &settings)
             }
             Self::HypercubeLastArrival(settings) => {
                 launch(HypercubeLastArrivalMatmulRoutine, call, &settings)
@@ -93,6 +101,9 @@ impl MatmulRoutineSettings {
             Self::CubeStagedWgmma(settings) => {
                 sink_launch(CubeStagedWgmmaMatmulRoutine, call, &settings, visitor)
             }
+            Self::CubeStagedRegisters(settings) => {
+                sink_launch(CubeStagedRegistersMatmulRoutine, call, &settings, visitor)
+            }
             Self::HypercubeLastArrival(settings) => {
                 sink_launch(HypercubeLastArrivalMatmulRoutine, call, &settings, visitor)
             }
@@ -111,6 +122,7 @@ impl core::fmt::Display for MatmulRoutineSettings {
             Self::CubeStagedFiller(settings) => settings.fmt(f),
             Self::CubeStagedTmaStored(settings) => settings.fmt(f),
             Self::CubeStagedWgmma(settings) => settings.fmt(f),
+            Self::CubeStagedRegisters(settings) => settings.fmt(f),
             Self::HypercubeLastArrival(settings) => settings.fmt(f),
         }
     }
@@ -143,6 +155,12 @@ impl From<CubeShuffleMatmulRoutineSettings> for MatmulRoutineSettings {
 impl From<CubeStagedMatmulRoutineSettings> for MatmulRoutineSettings {
     fn from(settings: CubeStagedMatmulRoutineSettings) -> Self {
         Self::CubeStaged(settings)
+    }
+}
+
+impl From<CubeStagedRegistersMatmulRoutineSettings> for MatmulRoutineSettings {
+    fn from(settings: CubeStagedRegistersMatmulRoutineSettings) -> Self {
+        Self::CubeStagedRegisters(settings)
     }
 }
 

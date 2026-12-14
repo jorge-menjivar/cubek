@@ -1,5 +1,6 @@
 //! The cube matmul microkernels on one cube's box: planes sharing `K` and meeting in shared memory,
-//! or contracting stages the cube's units fill.
+//! or contracting stages the cube's units fill, or its units summing their blocks of those stages
+//! in their registers.
 
 use cubecl::prelude::*;
 use cubecl::tile::launch::{Decline, Vectorization};
@@ -8,8 +9,9 @@ use cubecl::tile::{Dimension, Partitioning, SoftwareMatmul, StageStorage, Tile, 
 use cubecl::{self as cubecl, cube};
 use cubek_microkernel::matmul::cube::{
     CubeMeet, CubeShuffleMicrokernel, CubeShuffleMicrokernelSettings, CubeStagedMicrokernel,
-    CubeStagedMicrokernelSettings, CubeStagedNeighbours, CubeStagedWalk, cube_shuffle_microkernel,
-    cube_staged_microkernel,
+    CubeStagedMicrokernelSettings, CubeStagedNeighbours, CubeStagedRegistersMicrokernel,
+    CubeStagedRegistersMicrokernelSettings, CubeStagedRegistersWalk, CubeStagedWalk,
+    cube_shuffle_microkernel, cube_staged_microkernel, cube_staged_registers_microkernel,
 };
 use cubek_microkernel::matmul::{
     MatmulLayout, MatmulMicrokernel, MatmulOperands, MatmulRead, MatmulRows,
@@ -286,6 +288,131 @@ fn cube_staged_kernel<EA: Numeric, EL: Numeric>(
     for cube in &partitioning {
         let b = b.at(&cube);
         cube_staged_microkernel::<EA, Tile>(
+            cube.walk_within(&b),
+            &a.at(&cube),
+            &b,
+            &c,
+            &cube,
+            walk,
+            storage.clone(),
+        );
+    }
+}
+
+/// One cube staged register microkernel ready to launch on one cube's box, `steps` steps of its
+/// units' blocks along `K` deep: the cube's units fill its stages, and each sums its block of every
+/// stage in its registers and drains it into the output; its operands `widths` values a line.
+#[derive(Debug, Clone)]
+pub struct CubeStagedRegistersLaunch {
+    pub microkernel: CubeStagedRegistersMicrokernel,
+    pub elements: MatmulElements,
+    widths: MatmulOperands<usize>,
+    storage: StageStorage,
+    one_cube: OneCube,
+}
+
+impl CubeStagedRegistersLaunch {
+    /// # Errors
+    ///
+    /// Why the device runs none, or cannot hold its stages in its shared memory.
+    pub fn new(
+        hw: &Hardware,
+        elements: MatmulElements,
+        settings: &CubeStagedRegistersMicrokernelSettings,
+        lines: Lines,
+        steps: usize,
+    ) -> Result<Self, Decline> {
+        let item = elements.work_item();
+        let microkernel = CubeStagedRegistersMicrokernel::best(hw, &item, settings)?;
+        let one_cube = OneCube::new(
+            microkernel.tiling().cubes(&[M, N]).build(),
+            ComputeScope::Cube,
+            steps,
+        );
+        let resolved = microkernel.resolve(hw, &item, &one_cube.cube_space());
+        let most = hw.shared_memory_budget();
+        if resolved.shared_memory_bytes > most {
+            return Err(Decline::SharedMemoryPastDevice {
+                bytes: resolved.shared_memory_bytes,
+                most,
+            });
+        }
+        let microkernel = resolved.microkernel;
+        let mut vectorization = Vectorization::new();
+        microkernel.vectorize(&one_cube.cube_space(), &mut vectorization);
+        Ok(Self {
+            microkernel,
+            elements,
+            widths: elements.widths(hw, lines, &vectorization),
+            storage: resolved.storage,
+            one_cube,
+        })
+    }
+}
+
+impl MatmulLaunch for CubeStagedRegistersLaunch {
+    fn elements(&self) -> MatmulElements {
+        self.elements
+    }
+
+    fn shape(&self) -> [usize; 3] {
+        self.one_cube.shape
+    }
+
+    fn launch(
+        &self,
+        client: &Client,
+        lhs: TensorArg,
+        rhs: TensorArg,
+        out: TensorArg,
+    ) -> Result<(), Decline> {
+        let launcher = self
+            .one_cube
+            .launcher(client, self.microkernel.plane_width())?;
+        let [lhs, rhs, out] =
+            self.elements
+                .bound(&launcher, [lhs, rhs, out], self.rhs_layout(), self.widths);
+        // SAFETY: every operand is bound through the launcher at the problem's own extents, and
+        // the kernel indexes no buffer but through its tiles; its shared memory is its stages.
+        unsafe {
+            cube_staged_registers_kernel::launch_unchecked(
+                client,
+                launcher.cube_count(),
+                launcher.cube_dim(),
+                lhs,
+                rhs,
+                out,
+                launcher.partitioning_arg(),
+                self.microkernel.walk(),
+                self.storage.clone(),
+                [self.elements.sum, self.elements.out],
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The one cube walking its box's `K` a stage at a time, its units summing their blocks.
+#[allow(
+    clippy::extra_unused_type_parameters,
+    reason = "each element is defined from its operand at launch, which the kernel is compiled for"
+)]
+#[cube(launch_unchecked)]
+fn cube_staged_registers_kernel<EA: Numeric, E: Numeric>(
+    lhs: &TileTensor<'_>,
+    rhs: &TileTensor<'_>,
+    out: &mut TileTensor<'_>,
+    partitioning: Partitioning,
+    #[comptime] walk: CubeStagedRegistersWalk,
+    #[comptime] storage: StageStorage,
+    #[define(EA, E)] _elements: [ElemType; 2],
+) {
+    let a = lhs.tile(&partitioning);
+    let b = rhs.tile(&partitioning);
+    let c = out.tile_mut(&partitioning);
+    for cube in &partitioning {
+        let b = b.at(&cube);
+        cube_staged_registers_microkernel::<EA, Tile>(
             cube.walk_within(&b),
             &a.at(&cube),
             &b,

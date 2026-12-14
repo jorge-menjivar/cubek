@@ -141,29 +141,32 @@ impl<S: MatmulSettings> Matmul<S> {
         }
     }
 
-    /// Every setting the device lists, for `f16` and `f32` inputs summed in `f32`, one step of
-    /// `K` and three, its operands one value a line and as wide as a routine binds them.
+    /// Every setting the device lists, each as [`cases_of`](Self::cases_of) runs it.
     pub(crate) fn every_setting(&self) -> Vec<MatmulCase<S>> {
         S::Microkernel::settings(&self.hw)
             .into_iter()
-            .flat_map(|settings| {
-                [F16, F32].into_iter().flat_map(move |input| {
-                    let elements = MatmulElements {
-                        input,
-                        sum: F32,
-                        out: F32,
-                    };
-                    Lines::EVERY.into_iter().flat_map(move |lines| {
-                        [1, 3].map(|steps| MatmulCase {
-                            elements,
-                            settings,
-                            lines,
-                            steps,
-                        })
-                    })
+            .flat_map(Self::cases_of)
+            .collect()
+    }
+
+    /// `settings` for `f16` and `f32` inputs summed in `f32`, one step of `K` and three, its
+    /// operands one value a line and as wide as a routine binds them.
+    pub(crate) fn cases_of(settings: S) -> impl Iterator<Item = MatmulCase<S>> {
+        [F16, F32].into_iter().flat_map(move |input| {
+            let elements = MatmulElements {
+                input,
+                sum: F32,
+                out: F32,
+            };
+            Lines::EVERY.into_iter().flat_map(move |lines| {
+                [1, 3].map(|steps| MatmulCase {
+                    elements,
+                    settings,
+                    lines,
+                    steps,
                 })
             })
-            .collect()
+        })
     }
 }
 

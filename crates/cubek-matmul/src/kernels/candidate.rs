@@ -326,8 +326,8 @@ mod tests {
     fn key_preserves_vector_widths_and_admission_across_float_routines() {
         use crate::kernels::select::problem::OperandKind;
         use crate::kernels::{
-            CubeStagedFillerMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
-            HypercubeLastArrivalMatmulRoutine, create_key,
+            CubeStagedFillerMatmulRoutine, CubeStagedRegistersMatmulRoutine,
+            CubeStagedTmaStoredMatmulRoutine, HypercubeLastArrivalMatmulRoutine, create_key,
         };
         use cubecl::tile::layout::ElemAlignment;
         use cubecl::zspace::metadata::Metadata;
@@ -521,6 +521,7 @@ mod tests {
                 check_routine::<CubeStagedMatmulRoutine, _, _>(hw, &key, &actual, &label);
                 check_routine::<CubeStagedFillerMatmulRoutine, _, _>(hw, &key, &actual, &label);
                 check_routine::<CubeStagedTmaStoredMatmulRoutine, _, _>(hw, &key, &actual, &label);
+                check_routine::<CubeStagedRegistersMatmulRoutine, _, _>(hw, &key, &actual, &label);
                 check_routine::<HypercubeLastArrivalMatmulRoutine, _, _>(hw, &key, &actual, &label);
             }
         }

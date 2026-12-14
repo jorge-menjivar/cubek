@@ -98,6 +98,14 @@ impl UnitRegistersMicrokernel {
         Levels::leaf(&[(m, rows), (n, columns)])
     }
 
+    /// One step of the block, `rows × columns × depth`, with no level around it: what a routine
+    /// that walks `K` itself, a stage at a time, steps through.
+    pub fn step_tiling(&self) -> Levels {
+        let [rows, columns, depth] = self.extents();
+        let MatmulDimensions { m, n, k } = self.dimensions;
+        Levels::leaf(&[(m, rows), (n, columns), (k, depth)])
+    }
+
     /// The software matmul a memory window is accumulated under: unrolled while its cells fit a
     /// unit's registers.
     pub fn register_budget() -> SoftwareMatmul {

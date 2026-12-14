@@ -1254,7 +1254,7 @@ impl MatmulMicrokernel for CubeStagedMicrokernel {
 }
 
 /// Alignment of a vectorized shared-memory stage array after a routine's smaller allocation.
-const STAGE_ALIGNMENT_BYTES: usize = 16;
+pub(crate) const STAGE_ALIGNMENT_BYTES: usize = 16;
 
 impl CubeStagedMicrokernel {
     /// Bytes of shared memory one cube placed in `placed` holds on `hw`, and the room its ring is
