@@ -11,7 +11,7 @@
 
 use crate::kernels::{
     CubeShuffleMatmulRoutine, CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine,
-    CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
+    CubeStagedTmaStoredMatmulRoutine, CubeStagedUnitsMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
     HypercubeLastArrivalMatmulRoutine, MatmulRoutineProblem, PlaneDequantizeMatmulRoutine,
     PlaneShuffleMatmulRoutine, UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
 };
@@ -384,6 +384,14 @@ fn every_routine(hw: &Hardware, problem: &MatmulRoutineProblem) -> Vec<(&'static
                 hw,
                 problem,
                 [CubeStagedWgmmaMatmulRoutine::settings(hw)],
+            ),
+        ),
+        (
+            "cube-staged-units",
+            served::<CubeStagedUnitsMatmulRoutine>(
+                hw,
+                problem,
+                [CubeStagedUnitsMatmulRoutine::settings(hw)],
             ),
         ),
         (
