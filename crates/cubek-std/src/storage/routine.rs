@@ -222,11 +222,7 @@ impl Routine for CubeRelayoutRoutine {
             .remove(0);
         let partitioning = Partitioning::new(space, vec![level.clone()]);
         let limits = &hw.properties.hardware;
-        let plane_width = hw
-            .dispatch_plane_size()
-            .min(limits.max_units_per_cube)
-            .min(limits.max_cube_dim.0)
-            .max(1);
+        let plane_width = hw.unit_plane_width(1);
         let cube_units = plane_width
             .saturating_mul(settings.plane_count.max(1) as u32)
             .min(limits.max_units_per_cube)
