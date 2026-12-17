@@ -8,5 +8,8 @@ mod microkernel;
 mod settings;
 
 pub use base::CubeRmsNormMicrokernel;
-pub use groups::{CubeGroupsRmsNormMicrokernel, CubeGroupsRmsNormMicrokernelSettings};
+pub use groups::{CubeGroupsRmsNormMicrokernel, CubeGroupsRmsNormMicrokernelSettings, GroupSum};
+
+#[cfg(feature = "rope")]
+pub(crate) use groups::group_sum;
 pub use settings::CubeRmsNormMicrokernelSettings;

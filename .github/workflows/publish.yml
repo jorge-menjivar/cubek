@@ -178,6 +178,18 @@ jobs:
     secrets:
       CRATES_IO_API_TOKEN: ${{ secrets.CRATES_IO_API_TOKEN }}
 
+  publish-cubek-rope:
+    needs:
+      - publish-cubek-microkernel
+      - publish-cubek-std
+      - publish-cubek-test-utils
+    uses: tracel-ai/github-actions/.github/workflows/publish-crate.yml@v12
+    with:
+      crate: cubek-rope
+      dry-run-only: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run-only || false }}
+    secrets:
+      CRATES_IO_API_TOKEN: ${{ secrets.CRATES_IO_API_TOKEN }}
+
   publish-cubek-swiglu:
     needs:
       - publish-cubek-matmul
@@ -194,6 +206,7 @@ jobs:
   publish-cubek:
     needs:
       - publish-cubek-rms-norm
+      - publish-cubek-rope
       - publish-cubek-swiglu
       - publish-cubek-microkernel
       - publish-cubek-attention-backward

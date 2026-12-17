@@ -6,7 +6,7 @@
 //!
 //! Nothing here is launched. A kernel places microkernels over a grid, binds its tensors and
 //! launches; the kernels are their family's crate's (`cubek-matmul`'s, `cubek-attention`'s,
-//! `cubek-reduce`'s, `cubek-rms-norm`'s and `cubek-swiglu`'s `kernels`).
+//! `cubek-reduce`'s, `cubek-rms-norm`'s, `cubek-rope`'s and `cubek-swiglu`'s `kernels`).
 //!
 //! Each family's public facades, behind its feature:
 //!
@@ -39,6 +39,7 @@
 //! - `zero`: `UnitDirectZeroMicrokernel`.
 //! - `rms_norm`: `PlaneRmsNormMicrokernel`, `CubeRmsNormMicrokernel`, and
 //!   `CubeGroupsRmsNormMicrokernel`.
+//! - `rope`: `CubeRopeMicrokernel`.
 //! - `swiglu`: `CubeSwigluMicrokernel`, `CubeRegionSwigluMicrokernel`, and
 //!   `CubeRegionNvfp4SwigluMicrokernel` (quantizing to `Nvfp4Packing`).
 //! - `row_store`: `CubeStore` and `OwnerLines`.
@@ -67,6 +68,8 @@ pub mod random;
 pub mod reduce;
 #[cfg(feature = "rms-norm")]
 pub mod rms_norm;
+#[cfg(feature = "rope")]
+pub mod rope;
 #[cfg(feature = "row-store")]
 pub mod row_store;
 #[cfg(feature = "split-keys-merge")]

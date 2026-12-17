@@ -1397,6 +1397,7 @@ dependencies = [
  "cubek-random",
  "cubek-reduce",
  "cubek-rms-norm",
+ "cubek-rope",
  "cubek-std",
  "cubek-swiglu",
 ]
@@ -1563,6 +1564,18 @@ version = "0.4.0-pre.3"
 dependencies = [
  "cubecl",
  "cubek-matmul",
+ "cubek-microkernel",
+ "cubek-std",
+ "cubek-test-utils",
+ "half",
+ "serde",
+]
+
+[[package]]
+name = "cubek-rope"
+version = "0.4.0-pre.3"
+dependencies = [
+ "cubecl",
  "cubek-microkernel",
  "cubek-std",
  "cubek-test-utils",
