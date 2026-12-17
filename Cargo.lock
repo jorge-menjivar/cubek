@@ -1390,6 +1390,7 @@ dependencies = [
  "cubek-convolution",
  "cubek-fft",
  "cubek-interpolate",
+ "cubek-kquant",
  "cubek-matmul",
  "cubek-microkernel",
  "cubek-pool",
@@ -1471,6 +1472,16 @@ dependencies = [
  "half",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cubek-kquant"
+version = "0.4.0-pre.3"
+dependencies = [
+ "cubecl",
+ "cubek-std",
+ "half",
+ "serde",
 ]
 
 [[package]]
