@@ -3,10 +3,10 @@
 
 use crate::kernels::{
     CubeShuffleMatmulRoutine, CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine,
-    CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, MatmulRoutine, MatmulRoutineProblem,
-    MatmulWorkspaceCapacity, PlaneDequantizeMatmulRoutine, PlaneShuffleMatmulRoutine,
-    UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
+    CubeStagedRegistersMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
+    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, MatmulRoutine,
+    MatmulRoutineProblem, MatmulWorkspaceCapacity, PlaneDequantizeMatmulRoutine,
+    PlaneShuffleMatmulRoutine, UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
 };
 use cubecl::features::{MmaConfig, WgmmaConfig, WgmmaElems};
 use cubecl::ir::{ElemType, FloatKind};
@@ -267,4 +267,25 @@ fn packed_routines_estimate_every_setting_whole() {
         assert_eq!(staging.writes.len(), 1);
     }
     assert!(deq_prepared > 0);
+}
+
+/// The cube staged register routine on an RDNA GPU under Vulkan, which offers no matrix
+/// instruction and commits to no plane width: an aligned product, a ragged one and a short one,
+/// each rhs layout, at every setting it lists there.
+#[test]
+fn staged_registers_routine_estimates_every_setting_whole() {
+    let hw = devices::rdna_range();
+    let settings = CubeStagedRegistersMatmulRoutine::settings(&hw);
+    assert!(
+        !settings.is_empty(),
+        "it lists its settings without a matrix instruction"
+    );
+    let problems: Vec<_> = [(2048, 2048, 6144), (37, 29, 19), (64, 4096, 1024)]
+        .into_iter()
+        .flat_map(|(m, n, k)| {
+            [MatmulLayout::Col, MatmulLayout::Row]
+                .map(|rhs| MatmulRoutineProblem::dense(m, n, k, F16).laid(MatmulOperand::Rhs, rhs))
+        })
+        .collect();
+    assert_estimates_whole::<_, _, CubeStagedRegistersMatmulRoutine>(&hw, &settings, &problems);
 }

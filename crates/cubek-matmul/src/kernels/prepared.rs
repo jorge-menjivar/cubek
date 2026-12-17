@@ -4,7 +4,8 @@
 use crate::kernels::{
     CubeBlock, CubeShuffleMatmulRoutine, CubeShuffleMatmulRoutineBlueprint,
     CubeStagedFillerMatmulRoutine, CubeStagedFillerMatmulRoutineBlueprint, CubeStagedMatmulRoutine,
-    CubeStagedMatmulRoutineBlueprint, CubeStagedTmaStoredMatmulRoutine,
+    CubeStagedMatmulRoutineBlueprint, CubeStagedRegistersMatmulRoutine,
+    CubeStagedRegistersMatmulRoutineBlueprint, CubeStagedTmaStoredMatmulRoutine,
     CubeStagedTmaStoredMatmulRoutineBlueprint, CubeStagedWgmmaMatmulRoutine,
     CubeStagedWgmmaMatmulRoutineBlueprint, HypercubeLastArrivalMatmulRoutine,
     HypercubeLastArrivalMatmulRoutineBlueprint, MatmulBlueprint, MatmulRoutine,
@@ -39,6 +40,7 @@ enum PreparedInner {
     CubeStagedFiller(Box<CubeStagedFillerMatmulRoutineBlueprint>),
     CubeStagedTmaStored(Box<CubeStagedTmaStoredMatmulRoutineBlueprint>),
     CubeStagedWgmma(Box<CubeStagedWgmmaMatmulRoutineBlueprint>),
+    CubeStagedRegisters(Box<CubeStagedRegistersMatmulRoutineBlueprint>),
     HypercubeLastArrival(Box<HypercubeLastArrivalMatmulRoutineBlueprint>),
 }
 
@@ -62,6 +64,7 @@ impl MatmulPrepared {
             | PreparedInner::CubeStagedFiller(bp)
             | PreparedInner::CubeStagedTmaStored(bp)
             | PreparedInner::CubeStagedWgmma(bp) => bp.partitioning.cube_block(),
+            PreparedInner::CubeStagedRegisters(bp) => bp.partitioning.cube_block(),
             PreparedInner::HypercubeLastArrival(bp) => bp.partitioning.cube_block(),
         }
     }
@@ -98,6 +101,9 @@ impl MatmulPrepared {
             }
             PreparedInner::CubeStagedWgmma(bp) => {
                 CubeStagedWgmmaMatmulRoutine::estimate(problem, bp, &self.grid, &mut estimate)
+            }
+            PreparedInner::CubeStagedRegisters(bp) => {
+                CubeStagedRegistersMatmulRoutine::estimate(problem, bp, &self.grid, &mut estimate)
             }
             PreparedInner::HypercubeLastArrival(bp) => {
                 HypercubeLastArrivalMatmulRoutine::estimate(problem, bp, &self.grid, &mut estimate)
@@ -146,6 +152,9 @@ impl MatmulPrepared {
             }
             PreparedInner::CubeStagedWgmma(bp) => {
                 dispatch_prepared::<CubeStagedWgmmaMatmulRoutine, _, _>(tensors, *bp, grid)
+            }
+            PreparedInner::CubeStagedRegisters(bp) => {
+                dispatch_prepared::<CubeStagedRegistersMatmulRoutine, _, _>(tensors, *bp, grid)
             }
             PreparedInner::HypercubeLastArrival(bp) => {
                 dispatch_prepared::<HypercubeLastArrivalMatmulRoutine, _, _>(tensors, *bp, grid)
@@ -223,6 +232,14 @@ impl MatmulSettingLauncher {
                     PreparedInner::CubeStagedWgmma,
                 )?
             }
+            MatmulRoutineSettings::CubeStagedRegisters(s) => {
+                prepare_box::<CubeStagedRegistersMatmulRoutine, _, _>(
+                    hw,
+                    problem,
+                    &s,
+                    PreparedInner::CubeStagedRegisters,
+                )?
+            }
             MatmulRoutineSettings::HypercubeLastArrival(s) => {
                 prepare_box::<HypercubeLastArrivalMatmulRoutine, _, _>(
                     hw,
@@ -259,6 +276,9 @@ impl MatmulSettingLauncher {
                 CubeStagedTmaStoredMatmulRoutine::ROWS_KIND
             }
             MatmulRoutineSettings::CubeStagedWgmma(_) => CubeStagedWgmmaMatmulRoutine::ROWS_KIND,
+            MatmulRoutineSettings::CubeStagedRegisters(_) => {
+                CubeStagedRegistersMatmulRoutine::ROWS_KIND
+            }
             MatmulRoutineSettings::HypercubeLastArrival(_) => {
                 HypercubeLastArrivalMatmulRoutine::ROWS_KIND
             }

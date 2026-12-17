@@ -79,12 +79,17 @@ impl UnitRegistersPlan {
         .chain([self.lined()])
     }
 
-    /// Its statement: one step of the block, walked through all of `K`.
-    pub fn statement(&self) -> MatmulStatement {
+    /// One step of the block, `rows × columns × depth`, with no level around it.
+    pub fn step_tiling(&self) -> Levels {
         let [rows, columns, depth] = self.extents();
         let MatmulDimensions { m, n, k } = self.dimensions;
+        Levels::leaf(&[(m, rows), (n, columns), (k, depth)])
+    }
+
+    /// Its statement: one step of the block, walked through all of `K`.
+    pub fn statement(&self) -> MatmulStatement {
         MatmulStatement::new(
-            Levels::leaf(&[(m, rows), (n, columns), (k, depth)]).walk_every(&[k]),
+            self.step_tiling().walk_every(&[self.dimensions.k]),
             self.orders,
         )
     }

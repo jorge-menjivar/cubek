@@ -143,10 +143,12 @@ impl Hardware {
     /// ([`Partitioning::cube_dim`](cubecl::tile::Partitioning::cube_dim)), which sizes
     /// `cube_dim.x`, and the launch asserts only that the dimensions riding `Unit` scope multiply
     /// to that width; the driver may run that row of units as one plane or several, or as part of
-    /// a wider one. A cut that hands disjoint work to whole planes has no `Unit` dimension: for
-    /// it, this width, or a narrower one ([`unit_plane_width`](Self::unit_plane_width)), is a
-    /// width to launch at rather than a guess about the device. Units that share an item and sum
-    /// across each other through plane operations need [`plane_size`](Self::plane_size) instead.
+    /// a wider one. A cut that hands disjoint work to whole planes has no `Unit` dimension, and
+    /// units that issue no plane operation and share only what a cube barrier orders (their
+    /// cube's shared memory) may ride `Unit` scope: for either, this width, or a narrower one
+    /// ([`unit_plane_width`](Self::unit_plane_width)), is a width to launch at rather than a guess
+    /// about the device. Units that share an item and sum across each other through plane
+    /// operations need [`plane_size`](Self::plane_size) instead.
     pub fn dispatch_plane_size(&self) -> u32 {
         self.properties.hardware.plane_size_max.max(1)
     }

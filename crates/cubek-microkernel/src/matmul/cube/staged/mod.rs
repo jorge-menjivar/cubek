@@ -6,6 +6,7 @@ mod plane_layout;
 mod settings;
 mod store;
 
+pub(crate) use base::STAGE_ALIGNMENT_BYTES;
 pub use base::{
     CubeStagedBox, CubeStagedDepth, CubeStagedDrain, CubeStagedMatmulMicrokernel,
     CubeStagedMatmulResolution, CubeStagedNeighbours, CubeStagedWindowPlacement,
