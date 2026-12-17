@@ -33,6 +33,9 @@ pub use cubek_attention_backward as attention_backward;
 #[cfg(feature = "interpolate")]
 pub use cubek_interpolate as interpolate;
 
+#[cfg(feature = "kquant")]
+pub use cubek_kquant as kquant;
+
 #[cfg(feature = "pool")]
 pub use cubek_pool as pool;
 
