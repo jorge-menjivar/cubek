@@ -11,10 +11,10 @@
 
 use crate::kernels::{
     CubeShuffleMatmulRoutine, CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine,
-    CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, MatmulRoutineProblem, MatmulWorkspaceCapacity,
-    PlaneDequantizeMatmulRoutine, PlaneShuffleMatmulRoutine, UnitRegistersMatmulRoutine,
-    UnitWholeKMatmulRoutine,
+    CubeStagedRegistersMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
+    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, MatmulRoutineProblem,
+    MatmulWorkspaceCapacity, PlaneDequantizeMatmulRoutine, PlaneShuffleMatmulRoutine,
+    UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
 };
 use crate::tiled::storage::{StoredValues, stored_tile, tile_order_on};
 use cubecl::features::MmaConfig;
@@ -134,8 +134,9 @@ fn sixteen_bit(m: u32, n: u32, k: u32) -> impl Iterator<Item = MmaConfig> {
 
 /// The devices whose instructions differ, each offering what its vendor's backend registers: a
 /// Blackwell workstation GPU with the block-scaled instruction, a Hopper datacenter GPU, an RDNA4
-/// GPU under ROCm, an AMD GPU under Vulkan, whose plane width the driver picks between 32 and 64,
-/// and a Mac's `8 × 8 × 8` simdgroup matrix.
+/// GPU under ROCm, AMD GPUs under Vulkan, whose plane width the driver picks between 32 and 64,
+/// an RDNA3 one with its `16-bit` matrix cores and an RDNA2 one with none, and a Mac's
+/// `8 × 8 × 8` simdgroup matrix.
 pub fn machines() -> Vec<(&'static str, Hardware)> {
     let nvidia = |hw| {
         devices::offering_mma(
@@ -154,6 +155,7 @@ pub fn machines() -> Vec<(&'static str, Hardware)> {
             "rdna-vulkan",
             devices::offering_cmma(devices::rdna_range(), sixteen_bit(16, 16, 16)),
         ),
+        ("rdna2-vulkan", devices::rdna_range()),
         (
             "m2-pro",
             devices::offering_cmma(devices::m2_pro(), sixteen_bit(8, 8, 8)),
@@ -402,6 +404,13 @@ pub fn every_routine(
             settings_of::<CubeStagedWgmmaMatmulRoutine>(
                 hw,
                 [CubeStagedWgmmaMatmulRoutine::settings(hw)],
+            ),
+        ),
+        (
+            "cube-staged-registers",
+            settings_of::<CubeStagedRegistersMatmulRoutine>(
+                hw,
+                [CubeStagedRegistersMatmulRoutine::settings(hw)],
             ),
         ),
         (

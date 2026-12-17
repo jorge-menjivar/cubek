@@ -5,10 +5,11 @@ use crate::kernels::prepared::MatmulSettingLauncher;
 use crate::kernels::tensor::{StoredRead, StoredTensor};
 use crate::kernels::{
     CandidateGroup, CubeShuffleMatmulRoutine, CubeStagedFillerMatmulRoutine,
-    CubeStagedMatmulRoutine, CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
-    HypercubeLastArrivalMatmulRoutine, MatmulKey, MatmulPrepared, MatmulRace,
-    MatmulRoutineSettings, MatmulSink, MatmulSinkOutput, MatmulTensors, PlaneShuffleMatmulRoutine,
-    TensorDequantizer, UnitRegistersMatmulRoutine, UnitWholeKMatmulRoutine,
+    CubeStagedMatmulRoutine, CubeStagedRegistersMatmulRoutine, CubeStagedTmaStoredMatmulRoutine,
+    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, MatmulKey, MatmulPrepared,
+    MatmulRace, MatmulRoutineProblem, MatmulRoutineSettings, MatmulSink, MatmulSinkOutput,
+    MatmulTensors, PlaneShuffleMatmulRoutine, TensorDequantizer, UnitRegistersMatmulRoutine,
+    UnitWholeKMatmulRoutine,
 };
 use cubecl::tile::launch::Decline;
 use cubek_microkernel::matmul::MatmulOperand;
@@ -92,6 +93,11 @@ impl MatmulCandidate {
                 .map(MatmulRoutineSettings::from),
         );
         float.extend(
+            CubeStagedRegistersMatmulRoutine::settings(hw)
+                .into_iter()
+                .map(MatmulRoutineSettings::from),
+        );
+        float.extend(
             HypercubeLastArrivalMatmulRoutine::settings(hw)
                 .into_iter()
                 .map(MatmulRoutineSettings::from),
@@ -167,23 +173,37 @@ impl MatmulCandidate {
         self.settings.to_string()
     }
 
-    /// Pure preparation for `key`, returning `None` if this candidate's group or routine declines.
+    /// Pure preparation for `key`, returning `None` if this candidate's group or routine declines,
+    /// or where it would race a kernel a candidate listed before it builds
+    /// ([`CubeStagedRegistersMatmulRoutine::repeats_an_earlier_setting`]).
+    /// [`launch`](Self::launch) still runs such a candidate, as a caller that names it asks.
     ///
     /// # Guarantees
     ///
     /// - Touches no GPU handle and performs no allocations on the device.
     pub fn prepare(&self, key: &MatmulKey) -> Option<MatmulPrepared> {
-        self.group.admits(key.is_packed()).ok()?;
-        let problem = key.to_problem(&self.hw)?;
-        MatmulSettingLauncher::prepare(&self.hw, &problem, self.settings).ok()
+        self.prepared(key).map(|(_, prepared)| prepared)
     }
 
-    /// Cost estimate for `key`, returning `None` if this candidate declines `key`.
+    /// Cost estimate for `key`, returning `None` where [`prepare`](Self::prepare) does.
     pub fn estimate(&self, key: &MatmulKey) -> Option<KernelEstimate> {
+        let (problem, prepared) = self.prepared(key)?;
+        Some(prepared.estimate(&problem))
+    }
+
+    /// `key`'s problem and this candidate's launch for it, as [`prepare`](Self::prepare) says.
+    fn prepared(&self, key: &MatmulKey) -> Option<(MatmulRoutineProblem, MatmulPrepared)> {
         self.group.admits(key.is_packed()).ok()?;
         let problem = key.to_problem(&self.hw)?;
+        if let MatmulRoutineSettings::CubeStagedRegisters(settings) = self.settings
+            && CubeStagedRegistersMatmulRoutine::repeats_an_earlier_setting(
+                &self.hw, &problem, &settings,
+            )
+        {
+            return None;
+        }
         let prepared = MatmulSettingLauncher::prepare(&self.hw, &problem, self.settings).ok()?;
-        Some(prepared.estimate(&problem))
+        Some((problem, prepared))
     }
 
     /// Prepares and launches this candidate on `tensors`, returning structured [`Decline`] errors.
@@ -323,6 +343,11 @@ impl MatmulCandidate {
         );
         float.extend(
             CubeStagedWgmmaMatmulRoutine::settings(hw)
+                .into_iter()
+                .map(MatmulRoutineSettings::from),
+        );
+        float.extend(
+            CubeStagedRegistersMatmulRoutine::settings(hw)
                 .into_iter()
                 .map(MatmulRoutineSettings::from),
         );

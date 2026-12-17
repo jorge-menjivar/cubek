@@ -8,10 +8,11 @@ use crate::kernels::tensor::{PlainTensor, StoredRead, StoredTensor};
 use crate::kernels::workspace_sizer::WorkspaceSizer;
 use crate::kernels::{
     CubeShuffleMatmulRoutine, CubeStagedFillerMatmulRoutine, CubeStagedMatmulRoutine,
-    CubeStagedMatmulRoutineSettings, CubeStagedTmaStoredMatmulRoutine,
-    CubeStagedWgmmaMatmulRoutine, HypercubeLastArrivalMatmulRoutine, MatmulKey, MatmulRace,
-    MatmulReading, MatmulRoutine, MatmulRoutineProblem, MatmulRoutineSettings, MatmulTensors,
-    MatmulWorkspace, MatmulWorkspaceBytes, NO_FRAMEWORK_DEQUANTIZE, PlaneDequantizeMatmulRoutine,
+    CubeStagedMatmulRoutineSettings, CubeStagedRegistersMatmulRoutine,
+    CubeStagedTmaStoredMatmulRoutine, CubeStagedWgmmaMatmulRoutine,
+    HypercubeLastArrivalMatmulRoutine, MatmulKey, MatmulRace, MatmulReading, MatmulRoutine,
+    MatmulRoutineProblem, MatmulRoutineSettings, MatmulTensors, MatmulWorkspace,
+    MatmulWorkspaceBytes, NO_FRAMEWORK_DEQUANTIZE, PlaneDequantizeMatmulRoutine,
     PlaneShuffleMatmulRoutine, TensorDequantizer, UnitRegistersMatmulRoutineSettings,
     UnitWholeKMatmulRoutine,
 };
@@ -257,6 +258,9 @@ impl MatmulExecutor {
             }
             MatmulKernel::CubeStagedWgmma => {
                 Self::launch_first_served::<CubeStagedWgmmaMatmulRoutine, _, _>(hw, tensors)
+            }
+            MatmulKernel::CubeStagedRegisters => {
+                Self::launch_first_served::<CubeStagedRegistersMatmulRoutine, _, _>(hw, tensors)
             }
             MatmulKernel::HypercubeLastArrival => {
                 Self::launch_first_served::<HypercubeLastArrivalMatmulRoutine, _, _>(hw, tensors)

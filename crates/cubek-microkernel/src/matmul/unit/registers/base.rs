@@ -2,8 +2,8 @@ use super::microkernel::unit_registers_microkernel;
 use super::plan::UnitRegistersPlan;
 use crate::matmul::unit::{UnitRegistersBlock, UnitRegistersMatmulMicrokernelSettings};
 use crate::matmul::{
-    MatmulLayout, MatmulMicrokernel, MatmulOperand, MatmulOperands, MatmulRows, MatmulStatement,
-    MatmulWorkItem,
+    MatmulDimensions, MatmulLayout, MatmulMicrokernel, MatmulOperand, MatmulOperands, MatmulRows,
+    MatmulStatement, MatmulWorkItem,
 };
 use core::num::NonZeroUsize;
 use cubecl::tile::launch::{Decline, VectorRequirement, Vectorization};
@@ -100,6 +100,17 @@ impl UnitRegistersMatmulMicrokernel {
     /// accumulator cannot step.
     pub fn block_tiling(&self) -> Levels {
         self.plan.block_tiling()
+    }
+
+    /// One step of the block, `rows × columns × depth`, with no level around it: what a routine
+    /// that walks `K` itself, a stage at a time, steps through.
+    pub fn step_tiling(&self) -> Levels {
+        self.plan.step_tiling()
+    }
+
+    /// The caller's dimensions its levels are stated along.
+    pub fn dimensions(&self) -> MatmulDimensions {
+        self.plan.dimensions
     }
 
     /// The software matmul a memory window is accumulated under: unrolled while its cells fit a

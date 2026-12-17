@@ -1651,7 +1651,7 @@ fn count_fill(
 }
 
 /// Alignment of a vectorized shared-memory stage array after a routine's smaller allocation.
-const STAGE_ALIGNMENT_BYTES: usize = 16;
+pub(crate) const STAGE_ALIGNMENT_BYTES: usize = 16;
 
 /// Why a cube does not run a plane group MMA its plane microkernel elected: what only the cube's
 /// fill and drain decide, beside the device and product rules the plane microkernel checked.
