@@ -64,10 +64,12 @@ impl AttentionRoutine<HypercubeUnstagedAttentionMicrokernel>
         let tensors = binder.tensors();
         let binding = binder.bind(&blueprint, &grid, &args.query)?;
         let shape = Self::slots_shape(tensors.problem(), &blueprint);
+        // Its prepare declined keys appended past the cache: it merges the slots alone.
         let AttentionMergeArgs {
             out,
             logsumexp,
             slots,
+            appended: _,
         } = binder.merge_args(&args.kept.partials);
         let arrivals = args.kept.to_arrivals_arg();
         let (launch, cache) =

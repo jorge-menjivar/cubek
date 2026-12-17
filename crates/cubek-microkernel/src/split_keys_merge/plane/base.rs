@@ -122,6 +122,67 @@ impl PlaneSplitKeysMergeMicrokernel {
         )
     }
 
+    /// [`merge`](Self::merge), each query's row also attending the keys its sequence's positions
+    /// append past the cache, which no slot holds: what a step attends when it has not stored its
+    /// keys yet. Row `r` of `slot_box` is query `q = slot_box.first_query + r`; of the `a` appended
+    /// keys it sees the first `min(q + 1, a)` where `causal`, every one otherwise, each one more
+    /// step of the row's online softmax, its score `scale · query · key` summed in `EA` across the
+    /// plane. The appended keys are attended first and the slots merged into them.
+    ///
+    /// `query` is the attention's query, `[b, kv, g, q, d]` as `out` is viewed, and `key` and
+    /// `value` the appended keys and values, `[b, kv, a, d]` and `[b, kv, a, dv]`, each at its own
+    /// strides. Issues no barrier.
+    ///
+    /// # Assumptions
+    ///
+    /// - Those of [`merge`](Self::merge).
+    /// - `head_dim` is the query's and the keys' `d`.
+    ///
+    /// # Guarantees
+    ///
+    /// - Each query it writes holds its slots `0..active_splits` and the appended keys it sees
+    ///   merged, and its logsumexp, where the caller asks for it, counts them.
+    /// - Writes the cells [`merge`](Self::merge) writes and no other.
+    #[allow(clippy::too_many_arguments)]
+    pub fn merge_appended<EA: Float, E: Float, Q: Float, K: Float, V: Float, N: Size>(
+        &self,
+        slot_out: &mut Tensor<Vector<EA, N>>,
+        slot_max: &mut Tensor<EA>,
+        slot_sum: &mut Tensor<EA>,
+        query: &Tensor<Q>,
+        key: &Tensor<K>,
+        value: &Tensor<V>,
+        out: &mut Tensor<E>,
+        logsumexp: ComptimeOption<&mut Tensor<EA>>,
+        slot_box: &SlotBox,
+        active_splits: usize,
+        scale: f32,
+        #[comptime] causal: bool,
+        #[comptime] head_dim: usize,
+    ) {
+        microkernel::plane_split_keys_merge_appended_microkernel::<EA, E, Q, K, V, N>(
+            slot_out,
+            slot_max,
+            slot_sum,
+            query,
+            key,
+            value,
+            out,
+            logsumexp,
+            slot_box,
+            active_splits,
+            scale,
+            causal,
+            head_dim,
+            comptime!(PlaneSplitKeysMergeMicrokernel {
+                units: self.units,
+                val_dim: self.val_dim,
+                splits: self.splits,
+                queries: self.queries,
+            }),
+        )
+    }
+
     /// [`merge`](Self::merge) by `plane_count` planes of one cube, plane `plane_index` merging every
     /// `plane_count`-th query from its own. Issues no barrier.
     ///

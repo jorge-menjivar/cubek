@@ -1,14 +1,15 @@
 //! The tensors of one attention ([`AttentionTensors`]).
 
-use crate::kernels::{
-    ATTENTION_PACKED_UNREAD, AttentionCache, AttentionKey, AttentionQueries,
-    AttentionRoutineProblem, AttentionScoring, AttentionWorkspace, KvSource, PackedAttentionCache,
-    QueryDimension, QueryLayout,
-};
 #[cfg(doc)]
 use crate::kernels::{
-    CACHE_SCALE_UNREAD, CACHE_SEQUENCES_DISAGREE, CACHE_SHAPES_DISAGREE, INDEXED_VISIBILITY_UNREAD,
-    KEY_BLOCK_SPLITS_A_PAGE, KEY_BLOCKS_UNPLACED, PACKED_CACHE_UNREAD, PAGE_TABLE_UNREAD,
+    APPENDED_KEYS_UNPLACED, CACHE_SCALE_UNREAD, CACHE_SEQUENCES_DISAGREE, CACHE_SHAPES_DISAGREE,
+    INDEXED_VISIBILITY_UNREAD, KEY_BLOCK_SPLITS_A_PAGE, KEY_BLOCKS_UNPLACED, PACKED_CACHE_UNREAD,
+    PAGE_TABLE_UNREAD,
+};
+use crate::kernels::{
+    ATTENTION_PACKED_UNREAD, AppendedKeys, AttentionCache, AttentionKey, AttentionQueries,
+    AttentionRoutineProblem, AttentionScoring, AttentionWorkspace, KvSource, PackedAttentionCache,
+    QueryDimension, QueryLayout,
 };
 use cubecl::client::Client;
 use cubecl::ir::{ElemType, FloatKind, UIntKind};
@@ -60,18 +61,29 @@ pub const ATTENTION_LENGTHS_UNREAD: Decline = Decline::Unserved {
     why: "attended lengths are u32 of rank one, one value or one a sequence",
 };
 
-/// What an attention declines of a mask: another shape than the scores', or queries that lie end
-/// to end.
+/// What an attention declines of a mask: another shape than the scores', queries that lie end
+/// to end, or keys appended past the cache.
 pub const ATTENTION_MASK_UNREAD: Decline = Decline::Unserved {
-    why: "a mask is [b, h, q, s], one cell a score, over queries [b, h, q, d]",
+    why: "a mask is [b, h, q, s], one cell a score, over queries [b, h, q, d] and no appended keys",
+};
+
+/// What an attention declines of keys appended past the cache: other shapes than `[b, kv, q, d]`
+/// and `[b, kv, q, dv]`, other elements than the cache's or than an f32, f16 or bf16, a packed
+/// cache or one stored under a scale, keys read through a list of blocks, queries that lie end to
+/// end, a mask, or a distance bias.
+pub const APPENDED_KEYS_UNREAD: Decline = Decline::Unserved {
+    why: "appended keys and values are [b, kv, q, d] and [b, kv, q, dv] in the elements of a \
+          float cache stored under no scale and read by position, of f32, f16 or bf16, beside \
+          queries [b, h, q, d], no mask and no distance bias",
 };
 
 /// What an attention declines of a distance bias: a table that is no `[b, h, q, extent]`, or
 /// `[Σ q_b, h, extent]` for queries that lie end to end, of an element the routines do not read, or
-/// of no distance.
+/// of no distance; or one over keys appended past the cache, whose distances the partial routines
+/// do not count.
 pub const ATTENTION_DISTANCE_BIAS_UNREAD: Decline = Decline::Unserved {
     why: "a distance bias is [b, h, q, extent], or [Σ q_b, h, extent] for queries end to end, of \
-          f32, f16 or bf16, its extent at least one",
+          f32, f16 or bf16, its extent at least one, over no appended keys",
 };
 
 /// What an attention declines of a distance bias over keys read through an index list: a listed
@@ -186,6 +198,9 @@ pub struct AttentionTensors {
     /// over the caller's buffer as the query is
     /// ([`with_distance_bias`](Self::with_distance_bias)).
     distance_bias: Option<PlainTensor>,
+    /// The keys and values the queries' own positions append past the attended ones, `[b, kv, q,
+    /// d]` and `[b, kv, q, dv]` ([`with_appended`](Self::with_appended)).
+    appended: Option<(PlainTensor, PlainTensor)>,
     /// The caller's scratch memory ([`with_workspace`](Self::with_workspace)).
     workspace: Option<AttentionWorkspace>,
     /// The problem the tensors state, read off them at admission.
@@ -206,6 +221,7 @@ impl core::fmt::Debug for AttentionTensors {
             .field("logsumexp", &self.logsumexp)
             .field("mask", &self.mask)
             .field("distance_bias", &self.distance_bias)
+            .field("appended", &self.appended)
             .field("workspace", &self.workspace)
             .field("problem", &self.problem)
             .finish()
@@ -379,6 +395,9 @@ impl AttentionTensors {
         if let AdmittedQueries::EndToEnd { .. } = self.queries {
             return Err(ATTENTION_MASK_UNREAD);
         }
+        if self.appended.is_some() {
+            return Err(ATTENTION_MASK_UNREAD);
+        }
         let (batch, heads, queries) = self.problem.caller_dims();
         if mask.shape().as_slice() != [batch, heads, queries, self.kv.seq_kv()] {
             return Err(ATTENTION_MASK_UNREAD);
@@ -413,11 +432,15 @@ impl AttentionTensors {
     /// [`ATTENTION_DISTANCE_BIAS_OVER_LISTED_KEYS`] over keys read through an index list;
     /// [`ATTENTION_DISTANCE_BIAS_QUERIES_UNPLACED`] over several query positions, or queries end
     /// to end, under a visibility that is not causal; [`ATTENTION_DISTANCE_BIAS_UNREAD`] for a
-    /// table of another shape, or of an element the routines do not read; and [`ELEMENT_NOT_ON_DEVICE`] for one
+    /// table of another shape, of an element the routines do not read, or over keys appended past
+    /// the cache ([`with_appended`](Self::with_appended)); and [`ELEMENT_NOT_ON_DEVICE`] for one
     /// this device does not run.
     pub fn with_distance_bias(mut self, table: PlainTensor) -> Result<Self, Decline> {
         if let AdmittedKeys::Listed = self.keys {
             return Err(ATTENTION_DISTANCE_BIAS_OVER_LISTED_KEYS);
+        }
+        if self.appended.is_some() {
+            return Err(ATTENTION_DISTANCE_BIAS_UNREAD);
         }
         let dimension = self.problem.queries.dimension();
         if !self.scoring.visibility.is_causal() && dimension == QueryDimension::Positions {
@@ -438,6 +461,76 @@ impl AttentionTensors {
         };
         let group = table.shape()[1] / self.kv.num_kv_heads();
         self.distance_bias = Some(dimension.view(&table, group, [0, 1, 2, 3]));
+        Ok(self)
+    }
+
+    /// The same attention, each sequence then attending `key` (`[b, kv, q, d]`) and `value`
+    /// (`[b, kv, q, dv]`), the keys and values of its own `q` positions, which follow its
+    /// `lengths[b]` attended keys and which no cache holds yet ([`AppendedKeys`]): a step that
+    /// stores its keys after it attends over the cache and them, as a captured decode step does.
+    ///
+    /// # Guarantees
+    ///
+    /// - Every query sees every attended key of the cache, and, of its own, those up to its
+    ///   position where the visibility is causal, its queries the last positions; every one
+    ///   where it sees every attended key. An empty cache (`lengths[b]` of zero) attends the
+    ///   appended keys alone.
+    /// - Only the partial routines serve it, the split-keys merge after them attending the
+    ///   appended keys before it normalizes; every routine that writes its output in its own launch
+    ///   declines it ([`APPENDED_KEYS_MERGED_APART`](crate::kernels::APPENDED_KEYS_MERGED_APART)),
+    ///   and the heuristic runs the partial routines
+    ///   ([`AttentionRace::AppendedKeys`](crate::kernels::AttentionRace::AppendedKeys)).
+    /// - The logsumexp ([`with_logsumexp`](Self::with_logsumexp)) counts the appended keys.
+    ///
+    /// # Errors
+    ///
+    /// [`APPENDED_KEYS_UNPLACED`] for a window or queries placed first; [`APPENDED_KEYS_UNREAD`]
+    /// for other shapes than `[b, kv, q, d]` and `[b, kv, q, dv]`, other elements than the
+    /// cache's, or than an `f32`, `f16` or `bf16`, a packed cache or one stored under a scale, keys
+    /// read through a list of blocks (whose slots no attended length ends), queries that lie end
+    /// to end, a mask, or a distance bias.
+    pub fn with_appended(mut self, key: PlainTensor, value: PlainTensor) -> Result<Self, Decline> {
+        let (appended, visibility) = AppendedKeys::of(self.scoring.visibility)?;
+        let AttentionCache::Float {
+            key: cached_key,
+            value: cached_value,
+            scales,
+            ..
+        } = &self.kv.cache
+        else {
+            return Err(APPENDED_KEYS_UNREAD);
+        };
+        if scales.key.is_some()
+            || scales.value.is_some()
+            || self.mask.is_some()
+            || self.distance_bias.is_some()
+        {
+            return Err(APPENDED_KEYS_UNREAD);
+        }
+        if let AdmittedQueries::EndToEnd { .. } = self.queries {
+            return Err(APPENDED_KEYS_UNREAD);
+        }
+        if let AdmittedKeys::Listed = self.keys {
+            return Err(APPENDED_KEYS_UNREAD);
+        }
+        let (batch, _, queries) = self.problem.caller_dims();
+        let kv_heads = self.kv.num_kv_heads();
+        let shaped = |tensor: &PlainTensor, dim: usize| {
+            tensor.shape().as_slice() == [batch, kv_heads, queries, dim]
+        };
+        let read = |tensor: &PlainTensor, cached: &PlainTensor| {
+            tensor.elem() == cached.elem() && Self::VERIFIED.contains(&tensor.elem())
+        };
+        if !shaped(&key, self.kv.key_dim())
+            || !shaped(&value, self.kv.val_dim())
+            || !read(&key, cached_key)
+            || !read(&value, cached_value)
+        {
+            return Err(APPENDED_KEYS_UNREAD);
+        }
+        self.problem.visibility = visibility;
+        self.problem.appended = Some(appended);
+        self.appended = Some((key, value));
         Ok(self)
     }
 

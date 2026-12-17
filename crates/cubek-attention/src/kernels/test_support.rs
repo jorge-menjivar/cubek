@@ -183,6 +183,7 @@ pub fn qwen_key(queries: usize, keys: usize) -> AttentionKey {
         None,
         false,
         biased,
+        false,
         QueryLayout::Dense {
             dimension: QueryDimension::new(queries, visibility),
         },

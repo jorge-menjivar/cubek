@@ -9,8 +9,8 @@ pub use base::*;
 pub use queries::*;
 
 pub(crate) use base::binder::{
-    AttentionArrivingSlots, AttentionBinder, AttentionMergeArgs, AttentionPartialSlots,
-    AttentionWorkspaceArgs,
+    AttentionAppendedArgs, AttentionArrivingSlots, AttentionBinder, AttentionMergeArgs,
+    AttentionPartialSlots, AttentionWorkspaceArgs,
 };
 pub(crate) use binding::*;
 pub(crate) use workspace_view::{

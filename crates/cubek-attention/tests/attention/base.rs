@@ -63,6 +63,11 @@ pub(crate) struct AttentionCase {
     /// The keys each sequence attends, fewer than `seq_kv` where the cache is longer than its
     /// sequences. `None` where every sequence attends all `seq_kv`.
     pub lengths: Option<&'static [usize]>,
+    /// Whether the keys and values of the queries' own positions, the last `seq_q` of the keys
+    /// each sequence attends, reach the attention appended past the cache rather than in it
+    /// ([`AttentionTensors::with_appended`]): the cache attends the others, its buffers holding
+    /// what no attention may read at the appended positions.
+    pub appended: bool,
 }
 
 /// A distance bias's table: query `i` of head `h` in sequence `b` adds `cell([b, h, i, d])` to its
@@ -121,6 +126,7 @@ pub(crate) const PROMPT: AttentionCase = AttentionCase {
     sink_exponent: None,
     distance_bias: None,
     lengths: None,
+    appended: false,
 };
 
 /// A causal prompt chunk at a head dim of 128, the one a model's prefill runs: four query heads to
@@ -519,6 +525,85 @@ pub(crate) const VERIFY_DISTANCE: AttentionCase = AttentionCase {
     ..PROMPT_WIDE
 };
 
+/// A single position whose own key and value follow the cache's rather than lie in it.
+pub(crate) const DECODE_APPENDED: AttentionCase = AttentionCase {
+    appended: true,
+    ..DECODE
+};
+
+/// The wide decode step, its own key and value appended past the cache: a model's step that has
+/// not stored them yet.
+pub(crate) const DECODE_WIDE_APPENDED: AttentionCase = AttentionCase {
+    appended: true,
+    ..DECODE_WIDE
+};
+
+/// A single position over an empty cache: its own key and value are all it sees.
+pub(crate) const DECODE_APPENDED_ALONE: AttentionCase = AttentionCase {
+    seq_kv: 1,
+    ..DECODE_APPENDED
+};
+
+/// The causal prompt chunk, its own keys and values appended past the cache: each query sees every
+/// cached key and its own up to its position.
+pub(crate) const PROMPT_APPENDED: AttentionCase = AttentionCase {
+    appended: true,
+    ..PROMPT
+};
+
+/// The wide decode step over a paged cache, its own key and value appended past it.
+pub(crate) const DECODE_WIDE_APPENDED_PAGED: AttentionCase = AttentionCase {
+    page_size: NonZeroUsize::new(64),
+    ..DECODE_WIDE_APPENDED
+};
+
+/// The prompt chunk seeing every key, its own keys and values appended past the cache: each query
+/// sees every appended key, its own and the later queries' too.
+pub(crate) const PROMPT_ATTENDED_APPENDED: AttentionCase = AttentionCase {
+    visibility: AttentionVisibility::Attended,
+    ..PROMPT_APPENDED
+};
+
+/// A single causal position, its own key and value appended past the cache: every head of its
+/// group read along the query axis sees the one appended key.
+pub(crate) const DECODE_CAUSAL_APPENDED: AttentionCase = AttentionCase {
+    visibility: AttentionVisibility::Causal {
+        queries: QueryPlacement::Last,
+    },
+    ..DECODE_APPENDED
+};
+
+/// Two single positions attending fewer keys than the cache holds, each its own number, their own
+/// keys and values appended after each sequence's.
+pub(crate) const DECODE_LENGTHS_APPENDED: AttentionCase = AttentionCase {
+    batch: 2,
+    seq_kv: 48,
+    lengths: Some(&[37, 29]),
+    ..DECODE_APPENDED
+};
+
+/// Two causal prompt chunks over sequences of their own lengths, their own keys and values
+/// appended after each sequence's.
+pub(crate) const PROMPT_LENGTHS_APPENDED: AttentionCase = AttentionCase {
+    batch: 2,
+    seq_kv: 48,
+    lengths: Some(&[37, 29]),
+    ..PROMPT_APPENDED
+};
+
+/// Every case whose own keys and values are appended past the cache.
+pub(crate) const APPENDED: [AttentionCase; 9] = [
+    DECODE_APPENDED,
+    DECODE_WIDE_APPENDED,
+    DECODE_APPENDED_ALONE,
+    PROMPT_APPENDED,
+    DECODE_WIDE_APPENDED_PAGED,
+    PROMPT_ATTENDED_APPENDED,
+    DECODE_CAUSAL_APPENDED,
+    DECODE_LENGTHS_APPENDED,
+    PROMPT_LENGTHS_APPENDED,
+];
+
 /// Every prompt case a routine of many positions is checked on.
 pub(crate) const PROMPTS: [AttentionCase; 4] = [
     PROMPT,
@@ -663,6 +748,25 @@ impl AttentionCase {
         ]
     }
 
+    /// The last `seq_q` positions each sequence attends of every row of `values`, a side of the
+    /// cache `[b, kv, s, dim]`: the queries' own keys or values, which an appended case reads apart
+    /// from the cache. The cache keeps what no attention may read in their place.
+    fn take_appended(&self, values: &mut [f32], dim: usize) -> Vec<f32> {
+        const UNREAD: f32 = 8.0;
+        let positions = self.seq_q;
+        let rows = values.len() / (self.seq_kv * dim);
+        let rows_an_entry = rows / self.batch;
+        let mut own = Vec::with_capacity(rows * positions * dim);
+        for row in 0..rows {
+            let cached = self.attended(row / rows_an_entry) - positions;
+            let start = (row * self.seq_kv + cached) * dim;
+            let cells = &mut values[start..start + positions * dim];
+            own.extend_from_slice(cells);
+            cells.fill(UNREAD);
+        }
+        own
+    }
+
     /// The page of the pool sequence `b` holds its `i`-th page of positions in: the last first.
     fn page(&self, b: usize, i: usize, page_size: NonZeroUsize) -> usize {
         let per_sequence = self.seq_kv.div_ceil(page_size.get());
@@ -787,8 +891,23 @@ impl AttentionCase {
                     .generate_without_host_data(),
             )
         };
-        let [(q, q_shape), (k, k_shape), (v, v_shape)] = self.inputs();
+        let [(q, q_shape), (mut k, k_shape), (mut v, v_shape)] = self.inputs();
         let query = upload(q, Shape::new(q_shape), query);
+        // The appended positions are taken out of the cache, which then holds what no attention
+        // may read there.
+        let (own, appended) = match self.appended {
+            true => {
+                let [batch, kv_heads, _, _] = k_shape;
+                let appended = |side: &mut Vec<f32>, dim, element| {
+                    let own = self.take_appended(side, dim);
+                    upload(own, shape![batch, kv_heads, self.seq_q, dim], element)
+                };
+                let key = appended(&mut k, self.head_dim, keys);
+                let value = appended(&mut v, self.val_dim, values);
+                (self.seq_q, Some((key, value)))
+            }
+            false => (0, None),
+        };
         let side = |values: Vec<f32>, shape: [usize; 4], element| {
             let (values, shape) = match self.page_size {
                 Some(page_size) => self.pooled(&values, shape, page_size),
@@ -800,11 +919,18 @@ impl AttentionCase {
         let value = side(v, v_shape, values);
         let lengths = match self.lengths {
             Some(lengths) => upload(
-                lengths.iter().map(|&length| length as f32).collect(),
+                lengths
+                    .iter()
+                    .map(|&length| (length - own) as f32)
+                    .collect(),
                 shape![self.batch],
                 u32::elem_type_native(),
             ),
-            None => upload(vec![self.seq_kv as f32], shape![1], u32::elem_type_native()),
+            None => upload(
+                vec![(self.seq_kv - own) as f32],
+                shape![1],
+                u32::elem_type_native(),
+            ),
         };
         let scale = |scale: f32| upload(vec![scale], shape![1], f32::elem_type_native());
         let scales = match self.scales {
@@ -860,6 +986,12 @@ impl AttentionCase {
         .expect("the case's tensors are verified")
         .with_logsumexp(logsumexp)
         .expect("a float cache's attention writes its logsumexp");
+        let tensors = match appended {
+            Some((key, value)) => tensors
+                .with_appended(key, value)
+                .expect("the appended keys follow the cache's"),
+            None => tensors,
+        };
         let tensors = match self.hidden {
             Some(hidden) => {
                 let (batch, heads, queries, keys) =
@@ -970,6 +1102,15 @@ impl Forward {
             .collect()
     }
 
+    /// The heuristic on each of `cases`.
+    pub(crate) fn heuristic(&self, cases: &[AttentionCase]) -> Vec<ForwardCase> {
+        let strategy = AttentionStrategy::Heuristic;
+        cases
+            .iter()
+            .map(|&case| ForwardCase { strategy, case })
+            .collect()
+    }
+
     /// Every setting the kernel lists on the test device, on each of `cases`.
     pub(crate) fn at_every_setting(&self, cases: &[AttentionCase]) -> Vec<ForwardCase> {
         self.at(self.settings(), cases)
@@ -1074,7 +1215,7 @@ impl ScopeChecker for Forward {
 /// position: pages, heads and batches differ too, so a routine that reads the wrong one fails.
 #[test]
 fn no_case_repeats_a_row_of_its_inputs() {
-    let every_case: [(&str, &[AttentionCase]); 34] = [
+    let every_case: [(&str, &[AttentionCase]); 35] = [
         ("PROMPT", &[PROMPT]),
         ("PROMPT_WIDE", &[PROMPT_WIDE]),
         ("PROMPT_HEAD_DIM_256", &[PROMPT_HEAD_DIM_256]),
@@ -1115,6 +1256,7 @@ fn no_case_repeats_a_row_of_its_inputs() {
             &DECODES_WINDOWED_LONG_DISTANCE,
         ),
         ("VERIFY_DISTANCE", &[VERIFY_DISTANCE]),
+        ("APPENDED", &APPENDED),
     ];
     for (name, cases) in every_case {
         for (index, case) in cases.iter().enumerate() {

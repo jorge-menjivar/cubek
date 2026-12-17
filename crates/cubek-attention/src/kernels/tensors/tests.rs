@@ -720,3 +720,174 @@ fn listed_blocks_are_keyed_as_the_pages_read() {
     let key = tensors.key_at_depth(12).expect("a float cache is keyed");
     assert_eq!(key.page_size, Some(4));
 }
+
+/// Appended keys and values of the three queries of [`QUERY`] over the two key heads of
+/// [`VALUE`]: `[1, 2, 3, 8]` each, in `f32`.
+fn appended() -> (PlainTensor, PlainTensor) {
+    let f32 = f32::elem_type_native();
+    (zeros(&[1, 2, 3, 8], f32), zeros(&[1, 2, 3, 8], f32))
+}
+
+/// Whether `tensors` takes [`appended`] keys, and why not.
+fn append(tensors: AttentionTensors) -> Result<AttentionTensors, Decline> {
+    let (key, value) = appended();
+    tensors.with_appended(key, value)
+}
+
+/// Causal queries placed last see the appended keys up to their own, and every key of the
+/// cache: the problem carries causal appended keys over a cache it attends whole. Every query
+/// sees every appended key where it sees every attended one.
+#[test]
+fn appended_keys_are_taken_under_the_visibilities_that_place_them() {
+    let causal = append(attend_causal()).expect("causal queries placed last");
+    assert_eq!(
+        causal.problem().appended,
+        Some(AppendedKeys { causal: true })
+    );
+    assert_eq!(causal.problem().visibility, AttentionVisibility::Attended);
+
+    let attended = attend_over(float_kv(), AttentionVisibility::Attended)
+        .expect("queries that see every key of a float cache");
+    let attended = append(attended).expect("queries that see every key");
+    assert_eq!(
+        attended.problem().appended,
+        Some(AppendedKeys { causal: false })
+    );
+}
+
+/// The key of an attention over appended keys keeps the caller's visibility and says that keys
+/// are appended, so autotune keeps it apart; the problem read back from the key is the one the
+/// tensors state.
+#[test]
+fn appended_keys_round_trip_through_the_key() {
+    let tensors = append(attend_causal()).expect("causal queries placed last");
+    let key = tensors.key_at_depth(12).expect("a key");
+    assert!(key.appended);
+    assert_eq!(key.visibility, causal());
+    assert_ne!(Ok(key.clone()), attend_causal().key_at_depth(12));
+
+    let problem = AttentionRoutineProblem::try_from(&key).expect("a problem");
+    assert_eq!(problem.appended, Some(AppendedKeys { causal: true }));
+    assert_eq!(problem.visibility, AttentionVisibility::Attended);
+}
+
+/// A window would hide some of the cache's keys, and queries placed first would see the cache's
+/// keys follow theirs.
+#[test]
+fn appended_keys_under_a_window_or_queries_placed_first_decline() {
+    let window = NonZeroUsize::new(2);
+    for visibility in [
+        AttentionVisibility::new(true, window, QueryPlacement::Last),
+        AttentionVisibility::new(false, window, QueryPlacement::Last),
+        AttentionVisibility::new(true, None, QueryPlacement::First),
+    ] {
+        let tensors = attend_over(float_kv(), visibility).expect("an attention");
+
+        assert_eq!(
+            append(tensors).err(),
+            Some(APPENDED_KEYS_UNPLACED),
+            "{visibility:?}"
+        );
+    }
+}
+
+/// Appended keys and values are `[b, kv, q, d]` and `[b, kv, q, dv]`, in the cache's elements.
+#[test]
+fn appended_keys_of_other_shapes_or_elements_decline() {
+    let (f32, f16) = (
+        f32::elem_type_native(),
+        ElemType::Float(cubecl::ir::FloatKind::F16),
+    );
+    let (key, value) = appended();
+    for (key, value) in [
+        (zeros(&[1, 2, 2, 8], f32), value.clone()),
+        (zeros(&[1, 4, 3, 8], f32), value.clone()),
+        (key.clone(), zeros(&[1, 2, 3, 4], f32)),
+        (zeros(&[1, 2, 3, 8], f16), value.clone()),
+        (key.clone(), zeros(&[1, 2, 3, 8], f16)),
+        (zeros(&[1, 2, 3, 8], u32::elem_type_native()), value.clone()),
+    ] {
+        let declined = attend_causal()
+            .with_appended(key.clone(), value.clone())
+            .err();
+
+        assert_eq!(
+            declined,
+            Some(APPENDED_KEYS_UNREAD),
+            "{:?} and {:?}",
+            key.shape(),
+            value.shape()
+        );
+    }
+}
+
+/// A packed cache, a cache stored under a scale, and keys read through a list of blocks, whose
+/// slots no attended length ends, take no appended keys.
+#[test]
+fn appended_keys_beside_a_cache_they_cannot_follow_decline() {
+    let packed = attend_over(
+        KvSource::new(AttentionCache::Packed(packed_cache(|_| {}))),
+        AttentionVisibility::Attended,
+    )
+    .expect("a packed cache");
+    let f32 = f32::elem_type_native();
+    let scaled = attend_over(
+        KvSource::new(AttentionCache::Float {
+            key: zeros(&VALUE, f32),
+            value: zeros(&VALUE, f32),
+            scales: CacheScales {
+                key: Some(zeros(&[1], f32)),
+                value: None,
+            },
+            blocks: None,
+        }),
+        AttentionVisibility::Attended,
+    )
+    .expect("a cache under one scale");
+    let listed = attend(&QUERY, &VALUE, one_length())
+        .expect("an attention")
+        .with_keys_listed();
+
+    for (name, tensors) in [("packed", packed), ("scaled", scaled), ("listed", listed)] {
+        assert_eq!(append(tensors).err(), Some(APPENDED_KEYS_UNREAD), "{name}");
+    }
+}
+
+/// Queries end to end take no appended keys.
+#[test]
+fn appended_keys_beside_queries_end_to_end_decline() {
+    let ends = zeros(&[2], u32::elem_type_native());
+    let tensors = attend_packed_queries(ends, AttentionVisibility::Attended).expect("an attention");
+    let f32 = f32::elem_type_native();
+
+    let declined = tensors
+        .with_appended(zeros(&[2, 2, 1, 8], f32), zeros(&[2, 2, 1, 8], f32))
+        .err();
+
+    assert_eq!(declined, Some(APPENDED_KEYS_UNREAD));
+}
+
+/// A mask and a distance bias are read over the cache's keys alone: appended keys decline beside
+/// either, in either order.
+#[test]
+fn appended_keys_beside_a_mask_or_a_distance_bias_decline() {
+    let mask = || zeros(&[1, 4, 3, 4], u32::elem_type_native());
+    let table = || zeros(&[1, 4, 3, 5], f32::elem_type_native());
+
+    let masked = attend_causal().with_mask(mask()).expect("a mask");
+    assert_eq!(append(masked).err(), Some(APPENDED_KEYS_UNREAD));
+    let biased = attend_causal()
+        .with_distance_bias(table())
+        .expect("a distance bias");
+    assert_eq!(append(biased).err(), Some(APPENDED_KEYS_UNREAD));
+
+    let appended = || append(attend_causal()).expect("appended keys");
+    assert_eq!(
+        appended().with_mask(mask()).err(),
+        Some(ATTENTION_MASK_UNREAD)
+    );
+    assert_eq!(
+        appended().with_distance_bias(table()).err(),
+        Some(ATTENTION_DISTANCE_BIAS_UNREAD)
+    );
+}

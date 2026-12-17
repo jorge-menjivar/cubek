@@ -123,6 +123,8 @@ impl Routine for CubeStagedAttentionRoutine {
     ) -> Result<(Self::Blueprint, Grid), Decline> {
         problem.admit_extents()?;
         problem.admit_on(hw)?;
+        // It writes its output in its own launch: the split-keys merge attends appended keys.
+        problem.admit_unappended()?;
         let packed = match problem.cache {
             AttentionCacheLayout::Packed(PackedLayout {
                 fixup: KeyFixup::Qjl,

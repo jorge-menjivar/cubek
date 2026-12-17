@@ -183,6 +183,8 @@ impl Routine for HypercubeStreamFragmentAttentionRoutine {
     ) -> Result<(Self::Blueprint, Grid), Decline> {
         problem.admit_extents()?;
         problem.admit_on(hw)?;
+        // It writes its output in its own launch: the split-keys merge attends appended keys.
+        problem.admit_unappended()?;
         if let AttentionCacheLayout::Packed(_) = problem.cache {
             return Err(ATTENTION_PACKED_UNREAD);
         }

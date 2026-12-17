@@ -265,6 +265,11 @@ impl<M: HypercubeShuffleMerge> Routine for HypercubeShuffleAttentionRoutine<M> {
         if settings.cubes_along_keys.get() < 2 {
             return Err(HYPERCUBE_ONE_CUBE);
         }
+        // Merged on the last arrival, it writes its output in its own launch: the split-keys
+        // merge attends appended keys.
+        if M::MERGE == HypercubeMerge::LastArrival {
+            problem.admit_unappended()?;
+        }
         M::MERGE.admits(hw)?;
         let item = problem.work_item();
         let microkernel =

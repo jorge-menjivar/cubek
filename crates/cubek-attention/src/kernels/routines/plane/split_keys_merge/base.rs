@@ -1,8 +1,10 @@
-use super::kernel::plane_split_keys_merge_attention_kernel;
+use super::kernel::{
+    plane_split_keys_merge_attention_appended_kernel, plane_split_keys_merge_attention_kernel,
+};
 use super::microkernel::{PlaneSplitKeysMergeMicrokernel, PlaneSplitKeysMergeOperand};
 use crate::kernels::{
-    ATTENTION_EXTENT_EMPTY, AttentionBinder, AttentionMergeArgs, AttentionPartialSlots,
-    AttentionRoutineProblem,
+    ATTENTION_EXTENT_EMPTY, AttentionAppendedArgs, AttentionBinder, AttentionMergeArgs,
+    AttentionPartialSlots, AttentionRoutineProblem,
 };
 use core::fmt::{self, Display};
 use cubecl::ir::ElemType;
@@ -16,7 +18,12 @@ use cubek_std::Hardware;
 use cubek_std::microkernel::{
     ArithmeticInstruction, CubeStaging, GlobalStream, KernelEstimate, Microkernel, UnitWork,
 };
-use cubek_std::routine::{CubeResources, EstimatedProblem, Grid, Routine};
+use cubek_std::routine::{Breakable, CubeResources, EstimatedProblem, Grid, Routine};
+
+/// What a merge prepared over appended keys rests on: the tensors it binds hold them, as the
+/// problem it was prepared for, read off those tensors, says.
+const APPENDED_KEYS_BOUND: &str =
+    "the tensors hold the keys appended past the cache their problem states";
 
 /// The partials a partial attention routine left in slots
 /// ([`PartialAttentionRoutine`](crate::kernels::PartialAttentionRoutine)), merged into the output
@@ -36,6 +43,23 @@ pub struct PlaneSplitKeysMergeAttentionProblem {
     pub elements: [ElemType; 2],
     /// The width of the lines the partial routine wrote the slots' outputs at.
     pub slot_width_scalars: usize,
+    /// The keys appended past the cache, which the merge attends beside the slots
+    /// ([`AppendedKeys`](crate::kernels::AppendedKeys)).
+    pub appended: Option<PlaneSplitKeysMergeAppendedKeys>,
+}
+
+/// Keys and values appended past the cache, one at each query position of a sequence, which the
+/// merge attends before it merges a query's slots into them: no slot holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaneSplitKeysMergeAppendedKeys {
+    /// Whether a query sees only those up to its position.
+    pub causal: bool,
+    /// The appended positions of a sequence: its query positions.
+    pub position_count: usize,
+    /// Elements a query and a key are scored over.
+    pub head_dim_count: usize,
+    /// The query's, the keys' and the values' elements, each read as stored.
+    pub elements: [ElemType; 3],
 }
 
 impl PlaneSplitKeysMergeAttentionProblem {
@@ -55,6 +79,18 @@ impl PlaneSplitKeysMergeAttentionProblem {
             value_dim_count: problem.value_dim_count,
             elements: problem.work_item().written_elements(),
             slot_width_scalars,
+            appended: problem
+                .appended
+                .map(|appended| PlaneSplitKeysMergeAppendedKeys {
+                    causal: appended.causal,
+                    position_count: problem.caller_dims().2,
+                    head_dim_count: problem.head_dim_count,
+                    elements: [
+                        problem.elements.query,
+                        problem.elements.key,
+                        problem.elements.value,
+                    ],
+                }),
         }
     }
 
@@ -63,9 +99,17 @@ impl PlaneSplitKeysMergeAttentionProblem {
         self.batch_count * self.kv_head_count * self.group_count * self.query_count
     }
 
-    /// Bytes one query's merge reads: every slot's output, max and sum, in the sum's element.
+    /// Bytes one query's merge reads: every slot's output, max and sum, in the sum's element, and,
+    /// where keys are appended, its query and every appended key and value, each as stored.
     pub fn one_query_read_bytes(&self) -> usize {
-        self.split_count * (self.value_dim_count + 2) * self.elements[0].size()
+        let slots = self.split_count * (self.value_dim_count + 2) * self.elements[0].size();
+        let appended = self.appended.map_or(0, |appended| {
+            let [query, key, value] = appended.elements.map(|element| element.size());
+            appended.head_dim_count * query
+                + appended.position_count
+                    * (appended.head_dim_count * key + self.value_dim_count * value)
+        });
+        slots + appended
     }
 
     /// Bytes one query's merge writes: its output row, in the output's element.
@@ -76,9 +120,12 @@ impl PlaneSplitKeysMergeAttentionProblem {
     /// What one query's merge reads, writes and computes: its slots and its output row, and the
     /// operations folding them.
     pub fn one_query_work(&self) -> Work {
+        let appended = self.appended.map_or(0, |appended| {
+            appended.position_count * (2 * appended.head_dim_count + 2 * self.value_dim_count + 4)
+        });
         Work {
             bytes: self.one_query_read_bytes() + self.one_query_write_bytes(),
-            compute_ops: self.split_count * (2 * self.value_dim_count + 4),
+            compute_ops: self.split_count * (2 * self.value_dim_count + 4) + appended,
         }
     }
 }
@@ -118,7 +165,9 @@ pub struct PlaneSplitKeysMergeAttentionBlueprint {
 
 /// The split-keys merge: a cube of one plane for every query, of every head of the group, key head
 /// and batch, merging the slots a partial attention routine left for the query into the output,
-/// and into its logsumexp where the tensors ask for it.
+/// and into its logsumexp where the tensors ask for it. Where keys are appended past the cache
+/// ([`AppendedKeys`](crate::kernels::AppendedKeys)), the plane first attends those its query sees,
+/// then merges the slots into them before it normalizes.
 ///
 /// Every query is merged at once, and no cube waits on another. What a prepared attention launches
 /// after the partial routine.
@@ -203,6 +252,9 @@ impl Routine for PlaneSplitKeysMergeAttentionRoutine {
     ) {
         let sum = problem.elements[0];
         let (splits, value) = (problem.split_count as u64, problem.value_dim_count as u64);
+        let appended = problem
+            .appended
+            .map_or(0, |appended| appended.position_count as u64);
         let read_bytes = problem.one_query_read_bytes() as u64;
         let write_bytes = problem.one_query_write_bytes() as u64;
         let units = blueprint.merge.units().max(1) as u64;
@@ -218,7 +270,7 @@ impl Routine for PlaneSplitKeysMergeAttentionRoutine {
                 bytes: write_bytes,
                 run_bytes: write_bytes as usize,
             }],
-            stages: splits.max(1),
+            stages: (splits + appended).max(1),
             slot_count: 1,
             pipelining: Pipelining::SINGLE,
             engine: CopyEngine::Units,
@@ -249,7 +301,7 @@ impl PlaneSplitKeysMergeAttentionRoutine {
         slots: &AttentionPartialSlots,
         problem: &PlaneSplitKeysMergeAttentionProblem,
         (blueprint, grid): (PlaneSplitKeysMergeAttentionBlueprint, Grid),
-    ) -> Result<impl FnOnce() + 'a, Decline> {
+    ) -> Result<Box<dyn FnOnce() + 'a>, Decline> {
         let client = binder.tensors().client();
         let partitioning = &blueprint.partitioning;
         let launcher = grid.launcher(client, || {
@@ -263,11 +315,49 @@ impl PlaneSplitKeysMergeAttentionRoutine {
             out,
             logsumexp,
             slots: [slot_out, slot_max, slot_sum],
+            appended: appended_args,
         } = binder.merge_args(slots);
         let (slot_width, elements) = (problem.slot_width_scalars, problem.elements);
+        if let Some(appended) = problem.appended {
+            let Some(AttentionAppendedArgs {
+                query,
+                key,
+                value,
+                scale,
+            }) = appended_args
+            else {
+                return Result::broken(APPENDED_KEYS_BOUND);
+            };
+            let [sum, written] = elements;
+            let [query_elem, key_elem, value_elem] = appended.elements;
+            // SAFETY: as below; the query, the appended keys and the values are read at their own
+            // strides, within the extents the tensors admitted.
+            return Ok(Box::new(move || unsafe {
+                plane_split_keys_merge_attention_appended_kernel::launch_unchecked(
+                    client,
+                    grid.launch.cube_count,
+                    grid.launch.cube_dim,
+                    slot_width,
+                    out,
+                    logsumexp.into(),
+                    slot_out,
+                    slot_max,
+                    slot_sum,
+                    query,
+                    key,
+                    value,
+                    scale,
+                    walk,
+                    appended.causal,
+                    appended.head_dim_count,
+                    blueprint.merge,
+                    [sum, written, query_elem, key_elem, value_elem],
+                );
+            }) as Box<dyn FnOnce() + 'a>);
+        }
         // SAFETY: a plane for every query, of its cube's region, reads that query's slots, all
         // written by the launch before, and writes that query of the output at its own strides.
-        Ok(move || unsafe {
+        Ok(Box::new(move || unsafe {
             plane_split_keys_merge_attention_kernel::launch_unchecked(
                 client,
                 grid.launch.cube_count,
@@ -282,7 +372,7 @@ impl PlaneSplitKeysMergeAttentionRoutine {
                 blueprint.merge,
                 elements,
             );
-        })
+        }))
     }
 }
 
@@ -307,6 +397,7 @@ mod tests {
             ElemType::Float(FloatKind::F16),
         ],
         slot_width_scalars: 4,
+        appended: None,
     };
 
     /// A cube for every query, at `(q, g, b · kv)`, each of one plane.

@@ -201,6 +201,164 @@ fn merge_query_row<EA: Float, E: Float, N: Size>(
     lse
 }
 
+/// [`plane_split_keys_merge_microkernel`], each query's row also attending the keys its sequence's
+/// positions append past the cache, which no slot holds: the appended keys are attended first,
+/// `head_dim` dims each, and the slots merged into them. Row `r` of `slot_box` is query
+/// `q = slot_box.first_query + r`, and it sees the first `min(q + 1, a)` of the `a` appended keys
+/// where `causal`, every one otherwise; each is one more step of the row's online softmax, its
+/// score `scale · query · key` summed in `EA`.
+///
+/// `query` is the attention's query viewed `[b, kv, g, q, d]` as `out` is, and `key` and `value`
+/// the appended keys and values, `[b, kv, a, d]` and `[b, kv, a, dv]`, each at its own strides.
+///
+/// # Assumptions
+///
+/// As [`plane_split_keys_merge_microkernel`]'s; and `slots.val_dim` is the values' `dv`.
+///
+/// # Guarantees
+///
+/// As [`plane_split_keys_merge_microkernel`]'s, every row's output and logsumexp counting the
+/// appended keys it sees.
+#[cube]
+pub fn plane_split_keys_merge_appended_microkernel<
+    EA: Float,
+    E: Float,
+    Q: Float,
+    K: Float,
+    V: Float,
+    N: Size,
+>(
+    // Read only, taken as the kernel holds them: cube code passes no `&mut` where a `&` is asked.
+    slot_out: &mut Tensor<Vector<EA, N>>,
+    slot_max: &mut Tensor<EA>,
+    slot_sum: &mut Tensor<EA>,
+    query: &Tensor<Q>,
+    key: &Tensor<K>,
+    value: &Tensor<V>,
+    out: &mut Tensor<E>,
+    logsumexp: ComptimeOption<&mut Tensor<EA>>,
+    slot_box: &SlotBox,
+    active_splits: usize,
+    scale: f32,
+    #[comptime] causal: bool,
+    #[comptime] head_dim: usize,
+    #[comptime] slots: PlaneSplitKeysMergeMicrokernel,
+) {
+    let limit = slot_box.seq_q.min(slots.queries);
+    #[comptime]
+    match logsumexp {
+        ComptimeOption::Some(logsumexp) => {
+            for r in 0..limit {
+                let lse = merge_appended_row::<EA, E, Q, K, V, N>(
+                    slot_out,
+                    slot_max,
+                    slot_sum,
+                    query,
+                    key,
+                    value,
+                    out,
+                    slot_box,
+                    active_splits,
+                    r,
+                    scale,
+                    causal,
+                    head_dim,
+                    slots,
+                );
+                store_lane0_logsumexp::<EA>(logsumexp, slot_box, r, lse);
+            }
+        }
+        ComptimeOption::None => {
+            for r in 0..limit {
+                let _ = merge_appended_row::<EA, E, Q, K, V, N>(
+                    slot_out,
+                    slot_max,
+                    slot_sum,
+                    query,
+                    key,
+                    value,
+                    out,
+                    slot_box,
+                    active_splits,
+                    r,
+                    scale,
+                    causal,
+                    head_dim,
+                    slots,
+                );
+            }
+        }
+    }
+}
+
+/// Row `r` of `slot_box`: the appended keys its query sees attended, then its slots across
+/// `0..active_splits` merged in, its normalized output written into `out`; its logsumexp returned.
+///
+/// The appended keys go first: their reads do not wait on the slots', so the two are in flight
+/// together, where attending them after the slots would add a round trip to memory to the merge.
+#[cube]
+fn merge_appended_row<EA: Float, E: Float, Q: Float, K: Float, V: Float, N: Size>(
+    slot_out: &mut Tensor<Vector<EA, N>>,
+    slot_max: &mut Tensor<EA>,
+    slot_sum: &mut Tensor<EA>,
+    query: &Tensor<Q>,
+    key: &Tensor<K>,
+    value: &Tensor<V>,
+    out: &mut Tensor<E>,
+    slot_box: &SlotBox,
+    active_splits: usize,
+    r: usize,
+    scale: f32,
+    #[comptime] causal: bool,
+    #[comptime] head_dim: usize,
+    #[comptime] slots: PlaneSplitKeysMergeMicrokernel,
+) -> EA {
+    let position = slot_box.first_query + r;
+    let positions = key.shape(2);
+    let mut seen = positions;
+    if causal {
+        seen = (position + 1).min(positions);
+    }
+    let query_row = read_row_offset(query, slot_box, r);
+    let mut row = MergedSlotRow::<EA, N>::empty(slots);
+    for appended in 0..seen {
+        row.attend_appended::<Q, K, V>(
+            query,
+            query_row,
+            key,
+            value,
+            slot_box,
+            appended,
+            EA::cast_from(scale),
+            head_dim,
+            slots,
+        );
+    }
+    let cached = MergedSlotRow::<EA, N>::new(
+        slot_out,
+        slot_max,
+        slot_sum,
+        slot_box.first_row + r,
+        active_splits,
+        slots,
+    );
+    row.absorb(cached);
+    let lse = row.logsumexp();
+    let merged = row.normalized();
+    write_merged_row::<EA, E, N>(out, slot_box, r, &merged, slot_out.vector_size(), slots);
+    lse
+}
+
+/// Element offset of `(slot_box.batch, slot_box.kv, slot_box.head, slot_box.first_query + r)` in
+/// a read-only tensor laid out with those leading axes.
+#[cube]
+fn read_row_offset<T: CubePrimitive>(tensor: &Tensor<T>, slot_box: &SlotBox, r: usize) -> usize {
+    slot_box.batch * tensor.stride(0)
+        + slot_box.kv * tensor.stride(1)
+        + slot_box.head * tensor.stride(2)
+        + (slot_box.first_query + r) * tensor.stride(3)
+}
+
 /// Element offset of `(slot_box.batch, slot_box.kv, slot_box.head, slot_box.first_query + r)` in
 /// a 4D+ tensor laid out with those leading axes.
 #[cube]
@@ -583,6 +741,120 @@ impl<EA: Float, N: Size> MergedSlotRow<EA, N> {
             lines: sums,
             max: merged,
             sum: plane_sum(total),
+        }
+    }
+
+    /// A row that has seen no key: the minimum value as its max, no sum, zero lines.
+    fn empty(#[comptime] shape: PlaneSplitKeysMergeMicrokernel) -> MergedSlotRow<EA, N> {
+        let PlaneSplitKeysMergeMicrokernel { units, val_dim, .. } = shape;
+        let width = N::value();
+        let lines = comptime!(val_dim / width);
+        let elements = lines.div_ceil(units);
+        let mut zeros = Array::<Vector<EA, N>>::new(elements);
+        #[unroll]
+        for e in 0..elements {
+            zeros[e] = Vector::cast_from(0u32);
+        }
+        MergedSlotRow::<EA, N> {
+            lines: zeros,
+            max: EA::min_value(),
+            sum: EA::from_int(0),
+        }
+    }
+
+    /// `other`, a partial of the same row over other keys, merged into this one: each weighed to
+    /// their merged max. Two partials that saw nothing merge to a sum of zero.
+    fn absorb(&mut self, other: MergedSlotRow<EA, N>) {
+        let log2_e = EA::new(core::f64::consts::LOG2_E);
+        let merged = max(self.max, other.max);
+        let own = ((self.max - merged) * log2_e).exp2();
+        let theirs = ((other.max - merged) * log2_e).exp2();
+        self.max = merged;
+        self.sum = self.sum * own + other.sum * theirs;
+        #[unroll]
+        for e in 0..self.lines.len() {
+            self.lines[e] =
+                self.lines[e] * Vector::cast_from(own) + other.lines[e] * Vector::cast_from(theirs);
+        }
+    }
+
+    /// One more key folded into the row, its online softmax rescaled: appended key `appended` of
+    /// the box's key head, scored against the row's query, which starts at `query_row`, and its
+    /// value added into the unit's lines. The plane shares the dot product, each unit reading every
+    /// `units`-th element of the head.
+    #[allow(clippy::too_many_arguments)]
+    fn attend_appended<Q: Float, K: Float, V: Float>(
+        &mut self,
+        query: &Tensor<Q>,
+        query_row: usize,
+        key: &Tensor<K>,
+        value: &Tensor<V>,
+        slot_box: &SlotBox,
+        appended: usize,
+        scale: EA,
+        #[comptime] head_dim: usize,
+        #[comptime] shape: PlaneSplitKeysMergeMicrokernel,
+    ) {
+        let PlaneSplitKeysMergeMicrokernel { units, val_dim, .. } = shape;
+        let lane = UNIT_POS_PLANE as usize;
+        let width = N::value();
+        let lines = comptime!(val_dim / width);
+        let groups = comptime!(if lines < units && lines.is_power_of_two() {
+            units / lines
+        } else {
+            1
+        });
+        let line_lane = match groups {
+            1 => lane,
+            _ => lane % lines,
+        };
+
+        // The key's value read first, beside the query and the key: none waits on the score.
+        let value_row = slot_box.batch * value.stride(0)
+            + slot_box.kv * value.stride(1)
+            + appended * value.stride(2);
+        let element_stride = value.stride(3);
+        let elements = lines.div_ceil(units);
+        let mut read = Array::<Vector<EA, N>>::new(elements);
+        #[unroll]
+        for e in 0..elements {
+            let line = line_lane + e * units;
+            let mut cells = Vector::<EA, N>::empty();
+            if line < lines {
+                #[unroll]
+                for j in 0..width {
+                    cells.insert(
+                        j,
+                        EA::cast_from(value[value_row + (line * width + j) * element_stride]),
+                    );
+                }
+            }
+            read[e] = cells;
+        }
+
+        let key_row =
+            slot_box.batch * key.stride(0) + slot_box.kv * key.stride(1) + appended * key.stride(2);
+        let mut dot = EA::from_int(0);
+        #[unroll]
+        for step in 0..head_dim.div_ceil(units) {
+            let d = step * units + lane;
+            if d < head_dim {
+                dot += EA::cast_from(query[query_row + d * query.stride(4)])
+                    * EA::cast_from(key[key_row + d * key.stride(3)]);
+            }
+        }
+        let score = plane_sum(dot) * scale;
+
+        let log2_e = EA::new(core::f64::consts::LOG2_E);
+        let merged = max(self.max, score);
+        let kept = ((self.max - merged) * log2_e).exp2();
+        let weight = ((score - merged) * log2_e).exp2();
+        self.max = merged;
+        self.sum = self.sum * kept + weight;
+        #[unroll]
+        for e in 0..elements {
+            self.lines[e] =
+                self.lines[e] * Vector::cast_from(kept) + read[e] * Vector::cast_from(weight);
         }
     }
 

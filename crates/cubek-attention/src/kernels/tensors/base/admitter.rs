@@ -294,6 +294,7 @@ impl AttentionAdmitter {
             logsumexp: None,
             mask: None,
             distance_bias: None,
+            appended: None,
             workspace: None,
             problem,
         }
@@ -393,6 +394,7 @@ impl AttentionAdmitter {
             queries: layout,
             distinct_query_count,
             workspace: None,
+            appended: None,
         }
     }
 
