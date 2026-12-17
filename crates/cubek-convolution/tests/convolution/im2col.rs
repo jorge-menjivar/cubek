@@ -10,7 +10,9 @@ use cubecl::zspace::Shape;
 use cubek_convolution::{ConvolutionArgs, Im2colTensors, launch_im2col};
 use cubek_test_utils::{HostData, HostDataType, HostDataVec, ScopeChecker, Written};
 
-use crate::convolution::{Conv, F32, Storage};
+use half::{bf16, f16};
+
+use crate::convolution::{BF16, Conv, F16, F32, Storage};
 
 /// The columns of one convolution's input, its rows `gap` elements apart within a padded row.
 #[derive(Debug, Clone, Copy)]
@@ -63,11 +65,25 @@ impl<const N: usize> ScopeChecker for Im2col<N> {
         let (rows, width) = lowering.extents();
         let row_stride = (width * lowering.gap + 1).next_multiple_of(16);
         let input = conv.store(client, &conv.input_shape(), &conv.input(), conv.storage());
+        let element = conv.element();
+        let poison = vec![99.0f32; rows * row_stride];
+        let bytes = match element {
+            F16 => f16::as_bytes(&poison.iter().map(|&v| f16::from_f32(v)).collect::<Vec<_>>())
+                .to_vec(),
+            BF16 => bf16::as_bytes(
+                &poison
+                    .iter()
+                    .map(|&v| bf16::from_f32(v))
+                    .collect::<Vec<_>>(),
+            )
+            .to_vec(),
+            _ => f32::as_bytes(&poison).to_vec(),
+        };
         let columns = TensorHandle::new(
-            client.create_from_slice(f32::as_bytes(&vec![99.0; rows * row_stride])),
+            client.create_from_slice(&bytes),
             [rows, width],
             [row_stride, lowering.gap],
-            f32::elem_type_native(),
+            element,
         );
         launch_im2col(
             client,
@@ -78,7 +94,7 @@ impl<const N: usize> ScopeChecker for Im2col<N> {
             conv.out_spatial(),
             conv.kernel_size(),
             conv.args(),
-            f32::elem_type_native(),
+            element,
         )
         .unwrap_or_else(|why| panic!("{lowering:?} refused: {why:?}"));
         Ok(vec![Written {
@@ -193,11 +209,45 @@ fn im2col_matches_reference() {
         .padding([(1, 0), (0, 1), (2, 0)])]));
 }
 
-/// An element other than `f32`, a zero stride and columns of the wrong width are declined.
+/// The half types gather the same windows: the copy is exact in any element.
+#[test]
+fn im2col_matches_reference_in_half_types() {
+    for element in [F16, BF16] {
+        Im2col.check(Lowering::every_storage_of(&[Conv::of(element)
+            .batches(2)
+            .spatial([13])
+            .channels(3)
+            .kernel([3])
+            .stride([2])
+            .dilation([2])
+            .padding([(1, 2)])]));
+        Im2col.check(Lowering::every_storage_of(&[
+            Conv::of(element)
+                .batches(2)
+                .spatial([9, 11])
+                .channels(16)
+                .kernel([3, 3])
+                .stride([2, 2])
+                .dilation([1, 1])
+                .padding([(1, 1), (1, 1)]),
+            Conv::of(element)
+                .batches(3)
+                .spatial([9, 11])
+                .channels(17)
+                .kernel([2, 3])
+                .stride([2, 1])
+                .dilation([2, 2])
+                .padding([(0, 1), (3, 0)]),
+        ]));
+    }
+}
+
+/// An element that is not `f32`, `f16` or `bf16`, a zero stride and columns of the wrong width
+/// are declined.
 #[test]
 fn im2col_declines_unsupported_inputs() {
     let client = &cubecl::test_device().client();
-    let dtype = ElemType::Float(FloatKind::F16);
+    let dtype = ElemType::Float(FloatKind::F64);
     let input = TensorHandle::empty(client, [1, 5, 5, 4], dtype);
     let columns = TensorHandle::empty(client, [25, 36], dtype);
     assert!(
