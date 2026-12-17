@@ -30,6 +30,7 @@ pub(crate) fn handle_command(
                 "cubek-random",
                 "cubek-reduce",
                 "cubek-rms-norm",
+                "cubek-rope",
                 "cubek-std",
                 "cubek-swiglu",
                 "cubek-test-utils",

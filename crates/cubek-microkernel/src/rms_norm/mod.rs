@@ -20,3 +20,6 @@ mod work_item;
 pub use dimensions::{B, D, R};
 pub use operand::{RmsNormOperand, RmsNormOperands};
 pub use work_item::RmsNormWorkItem;
+
+#[cfg(feature = "rope")]
+pub(crate) use scale::RmsNormScale;

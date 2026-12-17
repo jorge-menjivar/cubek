@@ -30,6 +30,8 @@ cpu-reference = ["reduce"]
 zero = []
 rms-norm = ["row-store"]
 swiglu = ["row-store", "dep:half"]
+# The rotary embedding sums a head's squares as the RMS norm's groups do, where it normalizes it.
+rope = ["rms-norm"]
 interpolate = []
 pool = []
 # Where a producer of rows writes them, as computed or packed for a product's lhs.

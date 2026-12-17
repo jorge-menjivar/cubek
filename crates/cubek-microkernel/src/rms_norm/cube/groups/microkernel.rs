@@ -47,9 +47,16 @@ pub fn cube_groups_rms_norm_microkernel<E: Float, N: Size>(
 }
 
 /// The row's sum of the partials of a group of `units` units, as `sum` says, `unit` being this
-/// unit's place in its group and `slot` its group's place among the cube's `groups`.
+/// unit's place in its group and `slot` its group's place among the cube's `groups`, handed to
+/// every unit of the group. Where it sums through shared memory, each group has its own run of
+/// slots, and the cube meets again once every unit has read the sum, so a cube walking its next
+/// rows cannot overwrite the slots first.
+///
+/// # Assumptions
+///
+/// - Every unit of the cube calls it, the same number of times: where it meets, it meets the cube.
 #[cube]
-fn group_sum(
+pub(crate) fn group_sum(
     partial: f32,
     slot: usize,
     unit: usize,

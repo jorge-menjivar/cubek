@@ -9,6 +9,8 @@ pub use cubek_reduce as reduce;
 
 #[cfg(feature = "rms-norm")]
 pub use cubek_rms_norm as rms_norm;
+#[cfg(feature = "rope")]
+pub use cubek_rope as rope;
 
 #[cfg(feature = "swiglu")]
 pub use cubek_swiglu as swiglu;

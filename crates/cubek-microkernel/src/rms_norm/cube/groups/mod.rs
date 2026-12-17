@@ -6,3 +6,6 @@ mod settings;
 
 pub use base::{CubeGroupsRmsNormMicrokernel, GroupSum};
 pub use settings::CubeGroupsRmsNormMicrokernelSettings;
+
+#[cfg(feature = "rope")]
+pub(crate) use microkernel::group_sum;
