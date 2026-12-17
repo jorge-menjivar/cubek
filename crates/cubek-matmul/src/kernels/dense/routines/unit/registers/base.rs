@@ -43,14 +43,6 @@ impl UnitRegistersMatmulRoutine {
             .expect("the unit routine distributes its blocks to a plane's units")
     }
 
-    /// The width [`prepare`](Routine::prepare) launches a plane at, beside `planes`
-    /// others in a cube.
-    pub fn plane_width(hw: &Hardware, planes: usize) -> u32 {
-        (hw.properties.hardware.max_units_per_cube / planes as u32)
-            .min(hw.dispatch_plane_size())
-            .max(1)
-    }
-
     /// The vector region of `problem`, over `space`, on `hw` read as `microkernel` reads it: each
     /// input a register at once, or the widest read below it that its buffer admits and that
     /// divides the problem, along the dimension it is bound innermost along. The output is written
@@ -289,7 +281,7 @@ impl Routine for UnitRegistersMatmulRoutine {
         ));
         let microkernel = UnitRegistersMatmulMicrokernel::best(hw, &item, &settings.microkernel)?;
         let planes = settings.planes;
-        let plane_width = Self::plane_width(hw, planes.count());
+        let plane_width = hw.unit_plane_width(planes.count());
         let blocks_per_plane = settings.fitted_blocks_per_plane(problem.n, plane_width);
         let partitioning = view.plane_partitioning(
             microkernel

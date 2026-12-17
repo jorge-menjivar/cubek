@@ -136,16 +136,35 @@ impl Hardware {
         }
     }
 
-    /// The width the engine builds a cube from, whatever the device committed to: sound only
-    /// where no dimension of the space rides `Unit` scope.
+    /// The widest plane the device dispatches together, whatever width it committed to: a width
+    /// to lay out units at that exchange nothing through their plane.
     ///
-    /// cubek builds `cube_dim.x` from `plane_size_max` and asserts only that the dimensions riding
-    /// `Unit` scope multiply to it. A cut that hands disjoint work to whole planes has no `Unit`
-    /// dimension, so this is the width the launch is going to use rather than a guess about the
-    /// device. Units that share an item and sum across each other need
-    /// [`plane_size`](Self::plane_size) instead.
+    /// A routine launches its planes at the width it hands its partitioning
+    /// ([`Partitioning::cube_dim`](cubecl::tile::Partitioning::cube_dim)), which sizes
+    /// `cube_dim.x`, and the launch asserts only that the dimensions riding `Unit` scope multiply
+    /// to that width; the driver may run that row of units as one plane or several, or as part of
+    /// a wider one. A cut that hands disjoint work to whole planes has no `Unit` dimension: for
+    /// it, this width, or a narrower one ([`unit_plane_width`](Self::unit_plane_width)), is a
+    /// width to launch at rather than a guess about the device. Units that share an item and sum
+    /// across each other through plane operations need [`plane_size`](Self::plane_size) instead.
     pub fn dispatch_plane_size(&self) -> u32 {
         self.properties.hardware.plane_size_max.max(1)
+    }
+
+    /// The width a plane of units that exchange nothing through it is launched at, beside
+    /// `planes - 1` others in its cube: as wide as the device dispatches one
+    /// ([`dispatch_plane_size`](Self::dispatch_plane_size)), and no wider than the cube's unit
+    /// budget leaves each plane or than a cube's first dimension holds; at least one unit, and
+    /// `planes` of zero counted as one. Any width is correct for such units. Where `planes` alone
+    /// overrun the cube's unit budget, the width is one and the cube still holds more units than
+    /// the device spawns: the launch's grid declines it.
+    pub fn unit_plane_width(&self, planes: usize) -> u32 {
+        let hardware = &self.properties.hardware;
+        let planes = u32::try_from(planes.max(1)).unwrap_or(u32::MAX);
+        (hardware.max_units_per_cube / planes)
+            .min(hardware.max_cube_dim.0)
+            .min(self.dispatch_plane_size())
+            .max(1)
     }
 
     /// The most planes of the width the device dispatches that one cube holds: a cube as full as
@@ -776,6 +795,42 @@ mod tests {
         assert_eq!(
             device(32, 64, true, None).plane_dim(),
             Err(Decline::ImprecisePlaneDim { min: 32, max: 64 })
+        );
+    }
+
+    /// A plane of units that exchange nothing is as wide as the device dispatches one, narrowed
+    /// to the cube's unit budget over its planes and to a cube's first dimension, never below one
+    /// unit: one on a CPU runtime, `64` for four planes of a WebGPU adapter without subgroups,
+    /// whose fabricated `128` wide plane its `256` unit cube holds twice.
+    #[test]
+    fn a_unit_plane_is_as_wide_as_the_dispatch_and_the_cube_allow() {
+        let cpu = devices::cpu_12();
+        for planes in [1, 2, 4, 12] {
+            assert_eq!(cpu.unit_plane_width(planes), 1);
+        }
+        let no_subgroups = devices::wgpu_no_subgroups();
+        assert_eq!(no_subgroups.unit_plane_width(1), 128);
+        assert_eq!(no_subgroups.unit_plane_width(2), 128);
+        assert_eq!(no_subgroups.unit_plane_width(4), 64);
+        assert_eq!(
+            no_subgroups.unit_plane_width(0),
+            128,
+            "no planes count as one"
+        );
+        assert_eq!(
+            no_subgroups.unit_plane_width(512),
+            1,
+            "past the budget, a unit a plane"
+        );
+        let mut short_row = device(PLANE_32, 64, WITH_PLANE_OPS, NO_CPU_CORES);
+        Arc::make_mut(&mut short_row.properties)
+            .hardware
+            .max_cube_dim
+            .0 = 16;
+        assert_eq!(
+            short_row.unit_plane_width(1),
+            16,
+            "a cube's first dimension holds it"
         );
     }
 

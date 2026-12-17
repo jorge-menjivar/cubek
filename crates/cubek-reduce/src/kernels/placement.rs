@@ -257,12 +257,7 @@ impl ReducePlanner {
         lane_count: usize,
         plane_count: usize,
     ) -> Result<(Partitioning, Grid), Decline> {
-        let limits = &hw.properties.hardware;
-        let plane_width = hw
-            .dispatch_plane_size()
-            .min(limits.max_units_per_cube)
-            .min(limits.max_cube_dim.0)
-            .max(1);
+        let plane_width = hw.unit_plane_width(1);
         let unit_cube = UnitCube {
             plane_unit_count: plane_width as usize,
             plane_count,

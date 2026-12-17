@@ -9,11 +9,7 @@ use cubek_std::routine::CubeResources;
 /// zero-shared-memory [`CubeResources`].
 pub fn capped_unit_cube(hw: &Hardware, target_units: NonZeroUsize) -> (UnitCube, CubeResources) {
     let limits = &hw.properties.hardware;
-    let plane_width = hw
-        .dispatch_plane_size()
-        .min(limits.max_units_per_cube)
-        .min(limits.max_cube_dim.0)
-        .max(1);
+    let plane_width = hw.unit_plane_width(1);
     let max_planes = (limits.max_units_per_cube / plane_width)
         .min(limits.max_cube_dim.1)
         .max(1) as usize;
