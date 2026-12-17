@@ -142,9 +142,7 @@ impl Routine for UnitAttentionRoutine {
         let microkernel =
             UnitAttentionMicrokernel::best(hw, &problem.work_item(), &settings.microkernel)?;
         let planes = settings.planes.get();
-        let plane_width = (hw.properties.hardware.max_units_per_cube / planes as u32)
-            .min(hw.dispatch_plane_size())
-            .max(1);
+        let plane_width = hw.unit_plane_width(planes);
         let partitioning = AttentionPartitioning::over_units(
             problem.space(),
             microkernel.tiling(),
