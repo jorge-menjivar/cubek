@@ -33,12 +33,9 @@ pub enum MatmulRoutineSettings {
 
 impl MatmulRoutineSettings {
     /// What a rule falls back to where its kernel declines, in order: the staged routine at its
-    /// default, then the staged routine of a product no plane contracts with a matrix instruction
-    /// at its own, then the routine that asks nothing of the device, which serves any float
-    /// product.
-    pub const FALLBACK: [Self; 3] = [
+    /// default, then the routine that asks nothing of the device, which serves any float product.
+    pub const FALLBACK: [Self; 2] = [
         Self::CubeStaged(CubeStagedMatmulRoutineSettings::DEFAULT),
-        Self::CubeStagedRegisters(CubeStagedRegistersMatmulRoutineSettings::DEFAULT),
         Self::UnitRegisters(UnitRegistersMatmulRoutineSettings::DEFAULT),
     ];
 

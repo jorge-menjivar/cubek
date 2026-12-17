@@ -39,15 +39,16 @@ fn cube_staged_registers_matmul_matches_the_cpu() {
     matmul.check(matmul.every_setting());
 }
 
-/// The default and the default two stages in flight with one unit along `n`, which every plane
-/// holds, a CPU's of one unit among them, over the same steps and elements.
+/// The default, two stages in flight, and the default one stage at a time, each with one unit
+/// along `n`, which every plane holds, a CPU's of one unit among them, over the same steps and
+/// elements.
 #[test]
 fn cube_staged_registers_matmul_one_unit_along_n_matches_the_cpu() {
     let matmul = Matmul::<CubeStagedRegistersMicrokernelSettings>::new(Hardware::from_client(
         &cubecl::test_device().client(),
     ));
     let lead = CubeStagedRegistersMicrokernelSettings::DEFAULT.units_along_n(1);
-    let cases: Vec<MatmulCase<_>> = [lead, lead.pipelined(Pipelining::DOUBLE)]
+    let cases: Vec<MatmulCase<_>> = [lead, lead.pipelined(Pipelining::SINGLE)]
         .into_iter()
         .flat_map(Matmul::cases_of)
         .collect();

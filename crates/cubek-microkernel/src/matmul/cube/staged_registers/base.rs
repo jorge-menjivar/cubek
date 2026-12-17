@@ -80,14 +80,17 @@ pub struct CubeStagedRegistersMicrokernelSettings {
 
 impl CubeStagedRegistersMicrokernelSettings {
     /// Blocks of four by four, eight units along `n`, two by two planes, a stage of two steps of
-    /// `K`, one stage at a time: a box of 64 columns and as many rows as a plane has units,
-    /// `64 × 64` on planes of 64 units and `32 × 64` on planes of 32.
+    /// `K`, two stages in flight: the setting nearest the best over both layouts of the rhs it
+    /// was measured on ([`settings`](Microkernel::settings)). As set, a box of 64 columns and as
+    /// many rows as a plane has units, `64 × 64` on planes of 64 units and `32 × 64` on planes of
+    /// 32; a routine that widens each unit's block to whole reads of its inputs widens the box
+    /// with it.
     pub const DEFAULT: Self = Self {
         block: UnitRegistersMicrokernelSettings::DEFAULT,
         units_along_n: NonZeroUsize::new(8).unwrap(),
         planes: MatmulPlaneLayout::new(2, 2),
         steps: NonZeroUsize::new(2).unwrap(),
-        pipelining: Pipelining::SINGLE,
+        pipelining: Pipelining::DOUBLE,
         stage_layout: StageLayout::Strided,
         partials: false,
     };
@@ -349,29 +352,24 @@ impl Microkernel for CubeStagedRegistersMicrokernel {
 
     const DECLINE: &'static str = "the staged register microkernel runs no unit block of these settings on this device: a plane it launches holds whole rows of the settings' units along n, beside the settings' other planes in a cube the device spawns";
 
-    /// The default, then the boxes measured best somewhere on an RDNA2 GPU (a BC-250) for
-    /// `f16` projections of 64 to 512 rows: the default with a second stage in flight, alone
-    /// and with a col rhs's partials, which won the short products and the deepest ones; taller
-    /// blocks, which reuse each column read more, one and two stages in flight, and on four
-    /// planes along `n`; wider and larger blocks, one of them twice as deep a stage; then the
-    /// default's block on half the units along `n`, on four planes along `m`, and twice as deep
-    /// a stage. Each won a product of that range, or came within a few percent of its best.
+    /// The default, then the boxes that with it come within 2% of the best of a wider race, on
+    /// every product it was measured on: `f16` projections of 64 to 512 rows, `n` and `k` of 1024
+    /// to 4096, on an RDNA2 GPU under Vulkan (a BC-250, planes of 64), against an rhs laid along
+    /// `K` (a weight stored `[out, in]`) and along `n` (`[in, out]`). Taller blocks two stages in
+    /// flight, which won the most products of a col rhs; the default with a col rhs's partials,
+    /// which won most of those whose `k` is 2048 or 4096; wider blocks one stage at a time, twice
+    /// as deep a stage, which won the largest products of a row rhs. The race also held the
+    /// default's block one stage at a time, twice as deep, on half the units along `n` and on
+    /// four planes along `m`, taller blocks one stage at a time and on four planes along `n`, and
+    /// wider and larger blocks one stage at a time: none of those beats the best of these four by
+    /// more than 2% on any product.
     fn settings(_hw: &Hardware) -> Vec<Self::Settings> {
         let lead = Self::Settings::DEFAULT;
-        let double = Pipelining::DOUBLE;
         vec![
             lead,
-            lead.pipelined(double),
-            lead.pipelined(double).with_partials(),
             lead.block(8, 4),
-            lead.block(8, 4).pipelined(double),
-            lead.block(8, 4).on_planes(1, 4),
-            lead.block(4, 8),
-            lead.block(4, 8).steps(4),
-            lead.block(8, 8),
-            lead.units_along_n(4),
-            lead.on_planes(4, 1),
-            lead.steps(4),
+            lead.with_partials(),
+            lead.block(4, 8).steps(4).pipelined(Pipelining::SINGLE),
         ]
     }
 

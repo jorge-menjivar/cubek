@@ -20,6 +20,9 @@ use crate::tiled::ByRoutine;
 const LEAD: CubeStagedRegistersMicrokernelSettings =
     CubeStagedRegistersMicrokernelSettings::DEFAULT;
 
+/// The lead one stage at a time: what the other cuts vary.
+const SINGLE: CubeStagedRegistersMicrokernelSettings = LEAD.pipelined(Pipelining::SINGLE);
+
 /// The routine at `microkernel`, its cubes in the grid's order.
 fn on_grid(
     microkernel: CubeStagedRegistersMicrokernelSettings,
@@ -28,29 +31,37 @@ fn on_grid(
 }
 
 /// The lead and the settings that change how a stage is cut: blocks of each shape, other units
-/// along `n` (one, which a CPU's plane holds), other planes, deeper and shallower stages, two in
-/// flight, padded rows, partials, and the pairs the routine lists.
+/// along `n`, other planes, deeper and shallower stages, one or two in flight, padded rows,
+/// partials, and the settings the routine lists. One unit along `n`, which a CPU's plane holds,
+/// with each of two stages, partials, padded rows and other depths, so a CPU runs them too.
 fn settings() -> Vec<CubeStagedRegistersMatmulRoutineSettings> {
-    let double = Pipelining::DOUBLE;
+    let one = SINGLE.units_along_n(1);
     [
         LEAD,
-        LEAD.block(4, 8),
+        SINGLE,
+        SINGLE.block(4, 8),
+        SINGLE.block(8, 4),
+        SINGLE.block(8, 8),
+        SINGLE.units_along_n(16),
+        SINGLE.units_along_n(4),
+        SINGLE.on_planes(4, 1),
+        SINGLE.on_planes(1, 4),
+        SINGLE.steps(1),
+        SINGLE.steps(4),
+        SINGLE.laid(StageLayout::PaddedRows),
+        SINGLE.with_partials(),
+        LEAD.with_partials(),
         LEAD.block(8, 4),
         LEAD.block(8, 8),
-        LEAD.units_along_n(16),
-        LEAD.units_along_n(4),
-        LEAD.units_along_n(1),
-        LEAD.units_along_n(1).block(8, 4).pipelined(double),
-        LEAD.on_planes(4, 1),
-        LEAD.on_planes(1, 4),
-        LEAD.steps(1),
-        LEAD.steps(4),
-        LEAD.pipelined(double),
-        LEAD.pipelined(double).with_partials(),
-        LEAD.block(8, 4).pipelined(double),
-        LEAD.block(8, 8).pipelined(double),
-        LEAD.laid(StageLayout::PaddedRows),
-        LEAD.with_partials(),
+        SINGLE.block(4, 8).steps(4),
+        one,
+        one.pipelined(Pipelining::DOUBLE),
+        one.block(8, 4).pipelined(Pipelining::DOUBLE),
+        one.pipelined(Pipelining::DOUBLE).with_partials(),
+        one.with_partials(),
+        one.laid(StageLayout::PaddedRows),
+        one.steps(1),
+        one.steps(4),
     ]
     .into_iter()
     .map(on_grid)

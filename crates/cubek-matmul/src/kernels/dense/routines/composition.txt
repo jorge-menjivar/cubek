@@ -1328,7 +1328,7 @@ served by: plane-dequantize 1/1
   refused (unit-registers, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna-vulkan · 1 rows · f16 × f16 (rows)
-served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 11/12
+served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 3/4
   refused (cube-shuffle): the cube shuffle sums a float rhs in cols only: a row rhs's vectors along `N` do not drain into the shared accumulator's one-element cells
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
@@ -1376,7 +1376,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna-vulkan · 1 rows · bf16 × bf16 (rows)
-served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 11/12
+served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 3/4
   refused (cube-shuffle): the cube shuffle sums a float rhs in cols only: a row rhs's vectors along `N` do not drain into the shared accumulator's one-element cells
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
@@ -1598,7 +1598,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna-vulkan · 512 rows · f16 × f16 (rows)
-served by: unit-registers 12/12, cube-staged-registers 11/12
+served by: unit-registers 12/12, cube-staged-registers 3/4
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
   refused (plane-shuffle, cube-shuffle): the plane shuffle holds from one row to `PlaneShuffleMicrokernel::MAX_ROWS`, every one against one read of the rhs
@@ -1646,7 +1646,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna-vulkan · 512 rows · bf16 × bf16 (rows)
-served by: unit-registers 12/12, cube-staged-registers 11/12
+served by: unit-registers 12/12, cube-staged-registers 3/4
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
   refused (plane-shuffle, cube-shuffle): the plane shuffle holds from one row to `PlaneShuffleMicrokernel::MAX_ROWS`, every one against one read of the rhs
@@ -1870,7 +1870,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna2-vulkan · 1 rows · f16 × f16 (rows)
-served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 11/12
+served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 3/4
   refused (cube-shuffle): the cube shuffle sums a float rhs in cols only: a row rhs's vectors along `N` do not drain into the shared accumulator's one-element cells
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
@@ -1918,7 +1918,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna2-vulkan · 1 rows · bf16 × bf16 (rows)
-served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 11/12
+served by: unit-registers 12/12, unit-whole-k 7/7, cube-staged-registers 3/4
   refused (cube-shuffle): the cube shuffle sums a float rhs in cols only: a row rhs's vectors along `N` do not drain into the shared accumulator's one-element cells
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
@@ -2138,7 +2138,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna2-vulkan · 512 rows · f16 × f16 (rows)
-served by: unit-registers 12/12, cube-staged-registers 11/12
+served by: unit-registers 12/12, cube-staged-registers 3/4
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
   refused (plane-shuffle, cube-shuffle): the plane shuffle holds from one row to `PlaneShuffleMicrokernel::MAX_ROWS`, every one against one read of the rhs
@@ -2186,7 +2186,7 @@ served by: none
   refused (unit-registers, unit-whole-k, cube-staged-registers): this routine reads float operands; a packed one runs on the packed routines
 
 # rdna2-vulkan · 512 rows · bf16 × bf16 (rows)
-served by: unit-registers 12/12, cube-staged-registers 11/12
+served by: unit-registers 12/12, cube-staged-registers 3/4
   refused (hypercube-last-arrival): the hypercube's cubes meet at their box, which needs a device where one cube's stores reach another within a launch, and planes that each drain their own tile with none set aside to fill
   refused (plane-dequantize): the packed placement walks the block-split space of the [k, n] input it streams, and this one is float
   refused (plane-shuffle, cube-shuffle): the plane shuffle holds from one row to `PlaneShuffleMicrokernel::MAX_ROWS`, every one against one read of the rhs

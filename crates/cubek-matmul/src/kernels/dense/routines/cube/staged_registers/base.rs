@@ -1,8 +1,7 @@
 use super::kernel::cube_staged_registers_matmul_kernel;
 use crate::kernels::{
-    MATMUL_GROUPED_ROWS_UNREAD, MatmulBinding, MatmulBlueprint, MatmulOutput, MatmulPartitioning,
-    MatmulRoutine, MatmulRoutineProblem, MatmulTensors, MatmulView, UnitRegistersMatmulRoutine,
-    cube_order_name,
+    MatmulBinding, MatmulBlueprint, MatmulOutput, MatmulPartitioning, MatmulRoutine,
+    MatmulRoutineProblem, MatmulTensors, MatmulView, UnitRegistersMatmulRoutine, cube_order_name,
 };
 use cubecl::tile::launch::{Decline, DestinationLaunch, Vectorization};
 use cubecl::tile::space::CubeOrder;
@@ -86,6 +85,63 @@ impl CubeStagedRegistersMatmulRoutine {
         why: "partials hold a col rhs's runs along K; against a row rhs this setting builds the kernel of the one without them",
     };
 
+    /// What a listed setting is declined with where, on the product, it counts to the kernel of a
+    /// setting listed before it ([`counted`](Self::counted)): each unit's block widened to whole
+    /// reads of its inputs, it is that setting.
+    pub const COUNTED_AS_AN_EARLIER_SETTING: Decline = Decline::Unserved {
+        why: "its unit blocks widen to whole reads as a setting listed before it does: that setting builds the same kernel",
+    };
+
+    /// `settings` as the kernel runs them on `item` of `problem`: each unit's block a whole
+    /// number of its reads of each input, as the unit registers routine counts it
+    /// ([`counted_block`](UnitRegistersMatmulRoutine::counted_block)).
+    ///
+    /// # Errors
+    ///
+    /// Where no microkernel of `settings` runs on `hw`, or with
+    /// [`PARTIALS_OF_A_ROW_RHS`](Self::PARTIALS_OF_A_ROW_RHS) for partials against a row rhs.
+    fn counted(
+        hw: &Hardware,
+        problem: &MatmulRoutineProblem,
+        view: &MatmulView,
+        item: &MatmulWorkItem,
+        settings: &CubeStagedRegistersMicrokernelSettings,
+    ) -> Result<CubeStagedRegistersMicrokernelSettings, Decline> {
+        let microkernel = CubeStagedRegistersMicrokernel::best(hw, item, settings)?;
+        if settings.partials && !microkernel.partials_apply() {
+            return Err(Self::PARTIALS_OF_A_ROW_RHS);
+        }
+        let block = UnitRegistersMatmulRoutine::counted_block(
+            hw,
+            problem,
+            &view.space(),
+            &microkernel.unit,
+        );
+        Ok(CubeStagedRegistersMicrokernelSettings { block, ..*settings })
+    }
+
+    /// Whether a setting listed before `settings` counts, on `item`, to the kernel `counted`
+    /// is: false for settings it does not list.
+    fn counted_before(
+        hw: &Hardware,
+        problem: &MatmulRoutineProblem,
+        view: &MatmulView,
+        item: &MatmulWorkItem,
+        settings: &CubeStagedRegistersMatmulRoutineSettings,
+        counted: &CubeStagedRegistersMicrokernelSettings,
+    ) -> bool {
+        let listed = Self::settings(hw);
+        let earlier = match listed.iter().position(|listed| listed == settings) {
+            Some(at) => &listed[..at],
+            None => &[],
+        };
+        earlier.iter().any(|earlier| {
+            earlier.cube_order == settings.cube_order
+                && Self::counted(hw, problem, view, item, &earlier.microkernel)
+                    .is_ok_and(|earlier| earlier == *counted)
+        })
+    }
+
     /// Whether a plane of `hw` contracts `item` with a matrix instruction: the device commits to a
     /// plane width and offers a shape for the item's inputs and sum, as stated or rounded for one
     /// ([`MatmulWorkItem::rounded`]). What the cube staged routine's planes need of a float
@@ -152,40 +208,38 @@ impl Routine for CubeStagedRegistersMatmulRoutine {
         );
     }
 
-    /// One cube a box of the output, a product no plane contracts with a matrix instruction
+    /// One cube a box of the output, a plain product read through no table and no plane
+    /// contracts with a matrix instruction
     /// ([`planes_contract`](CubeStagedRegistersMatmulRoutine::planes_contract)), its planes as
     /// wide as [`plane_units`](CubeStagedRegistersMicrokernel::plane_units) makes them, each unit's
-    /// block a whole number of its reads of each input, as the unit registers routine counts it.
-    /// A setting with partials against a row rhs is declined: the one without them builds the
-    /// same kernel.
+    /// block a whole number of its reads of each input
+    /// ([`counted`](CubeStagedRegistersMatmulRoutine::counted)). A setting with partials against a
+    /// row rhs is declined, and so is a listed setting a setting listed before it counts to: each
+    /// builds a kernel another setting builds.
     fn prepare(
         hw: &Hardware,
         problem: &MatmulRoutineProblem,
         settings: &Self::Settings,
     ) -> Result<(Self::Blueprint, Grid), Decline> {
         problem.check_plain()?;
-        if problem.grouped_rows().is_some() {
-            return Err(MATMUL_GROUPED_ROWS_UNREAD);
-        }
+        problem.check_unindexed()?;
         let view = MatmulView::new(problem, CubeStagedRegistersMatmulRoutine::ROWS_KIND)?;
         let item = view.work_item();
         if CubeStagedRegistersMatmulRoutine::planes_contract(hw, &item) {
             return Err(CubeStagedRegistersMatmulRoutine::PLANES_CONTRACT);
         }
-        let microkernel = CubeStagedRegistersMicrokernel::best(hw, &item, &settings.microkernel)?;
-        if settings.microkernel.partials && !microkernel.partials_apply() {
-            return Err(CubeStagedRegistersMatmulRoutine::PARTIALS_OF_A_ROW_RHS);
-        }
-        let block = UnitRegistersMatmulRoutine::counted_block(
+        let counted = CubeStagedRegistersMatmulRoutine::counted(
             hw,
             problem,
-            &view.space(),
-            &microkernel.unit,
-        );
-        let counted = CubeStagedRegistersMicrokernelSettings {
-            block,
-            ..settings.microkernel
-        };
+            &view,
+            &item,
+            &settings.microkernel,
+        )?;
+        if CubeStagedRegistersMatmulRoutine::counted_before(
+            hw, problem, &view, &item, settings, &counted,
+        ) {
+            return Err(CubeStagedRegistersMatmulRoutine::COUNTED_AS_AN_EARLIER_SETTING);
+        }
         let microkernel = CubeStagedRegistersMicrokernel::best(hw, &item, &counted)?;
         let partitioning = view.partitioning(
             microkernel.tiling(),
@@ -263,9 +317,10 @@ impl MatmulRoutine<CubeStagedRegistersMicrokernel, StageStorage>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernels::{MATMUL_INDEX_UNREAD, MatmulIndex, SlabRows};
     use cubecl::features::MmaConfig;
     use cubecl::ir::{ElemType, FloatKind, IntKind};
-    use cubek_microkernel::matmul::{MatmulLayout, MatmulOperand};
+    use cubek_microkernel::matmul::{MatmulLayout, MatmulOperand, MatmulReading};
     use cubek_std::devices;
 
     const F16: ElemType = ElemType::Float(FloatKind::F16);
@@ -307,10 +362,10 @@ mod tests {
     }
 
     /// Every setting it lists prepares on every device described, those offering no matrix
-    /// instruction, on ragged shapes and a short one, against an rhs laid either way: a setting
-    /// with partials declines a row rhs alone, which builds the kernel of the one without them.
-    /// It lists settings on every GPU described, and none on a CPU, whose plane of one unit holds
-    /// no row of its units.
+    /// instruction, on ragged shapes and a short one, against an rhs laid either way, or declines
+    /// as building the kernel of another: a setting with partials against a row rhs, and one
+    /// whose blocks widen to an earlier setting's. It lists settings on every GPU described, and
+    /// none on a CPU, whose plane of one unit holds no row of its units.
     #[test]
     fn every_setting_prepares_on_every_device() {
         for hw in fixtures() {
@@ -332,12 +387,99 @@ mod tests {
                                     CubeStagedRegistersMatmulRoutine::PARTIALS_OF_A_ROW_RHS
                                 )
                             }
+                            Err(decline)
+                                if decline
+                                    == CubeStagedRegistersMatmulRoutine::COUNTED_AS_AN_EARLIER_SETTING => {}
                             Err(decline) => panic!("{settings} on {hw:?}: {decline:?}"),
                         }
                     }
                 }
             }
         }
+    }
+
+    /// No two settings it lists build one kernel for a product: on every device described, an
+    /// aligned, a ragged and a short product, against an rhs laid either way, the settings that
+    /// prepare it resolve to distinct microkernels, a row rhs widening the blocks to its reads
+    /// included.
+    #[test]
+    fn no_two_listed_settings_build_one_kernel() {
+        for hw in fixtures() {
+            for (m, n, k) in [(1, 128, 256), (37, 29, 19), (512, 4096, 4096)] {
+                for rhs in [MatmulLayout::Col, MatmulLayout::Row] {
+                    let problem =
+                        MatmulRoutineProblem::dense(m, n, k, F16).laid(MatmulOperand::Rhs, rhs);
+                    let mut built = Vec::new();
+                    for settings in CubeStagedRegistersMatmulRoutine::settings(&hw) {
+                        let Ok((blueprint, _)) = prepare(&hw, &problem, &settings) else {
+                            continue;
+                        };
+                        assert!(
+                            !built.contains(&blueprint.microkernel),
+                            "{settings} on {hw:?}, {m}x{n}x{k} {rhs:?}: {}",
+                            blueprint.microkernel
+                        );
+                        built.push(blueprint.microkernel);
+                    }
+                    assert!(!built.is_empty() || hw.properties.hardware.num_cpu_cores.is_some());
+                }
+            }
+        }
+    }
+
+    /// A product read through a table, routed slabs or runs of `K`, is declined: no test checks
+    /// its kernel against one, and the unit routines left serve it.
+    #[test]
+    fn it_declines_a_product_read_through_a_table() {
+        let hw = devices::rdna_range();
+        let settings = CubeStagedRegistersMatmulRoutineSettings::DEFAULT;
+        let slab = MatmulIndex::Slab {
+            slabs: 4,
+            rows: SlabRows::PerBatch,
+        };
+        for index in [slab, MatmulIndex::RunOfK] {
+            let problem = MatmulRoutineProblem {
+                index: Some(index),
+                ..MatmulRoutineProblem::dense(64, 64, 64, F16)
+            };
+            assert_eq!(
+                prepare(&hw, &problem, &settings).map(|_| ()),
+                Err(MATMUL_INDEX_UNREAD)
+            );
+        }
+    }
+
+    /// Where a device's one instruction takes `tf32`, a plane contracts an `f32` product read
+    /// rounded to it, as where the process allows `tf32`, and this routine declines it; read as
+    /// stored, no plane contracts it, and this routine serves it.
+    #[test]
+    fn an_f32_product_is_contracted_only_where_it_is_read_rounded() {
+        let tf32 = ElemType::Float(FloatKind::TF32);
+        let hw = devices::offering_cmma(
+            devices::h100(),
+            [MmaConfig {
+                a_type: tf32,
+                b_type: tf32,
+                cd_type: F32,
+                m: 16,
+                n: 16,
+                k: 8,
+            }],
+        );
+        assert!(PlaneFragmentMicrokernel::matrix_unit(&hw, tf32, tf32, F32).is_some());
+        let problem = MatmulRoutineProblem::dense(256, 256, 256, F32);
+        let item = MatmulView::new(&problem, CubeStagedRegistersMatmulRoutine::ROWS_KIND)
+            .expect("a dense product has a view")
+            .work_item();
+        let read = |reading| MatmulWorkItem { reading, ..item };
+        assert!(CubeStagedRegistersMatmulRoutine::planes_contract(
+            &hw,
+            &read(MatmulReading::Rounded)
+        ));
+        assert!(!CubeStagedRegistersMatmulRoutine::planes_contract(
+            &hw,
+            &read(MatmulReading::AsStored)
+        ));
     }
 
     /// The grid launches the plane the microkernel lays its units over: as wide as the device

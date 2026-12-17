@@ -41,12 +41,6 @@ impl UnitRegistersMatmulRoutine {
             .expect("the unit routine distributes its blocks to a plane's units")
     }
 
-    /// The width [`prepare`](Routine::prepare) launches a plane at, beside `planes`
-    /// others in a cube.
-    pub fn plane_width(hw: &Hardware, planes: usize) -> u32 {
-        hw.unit_plane_width(planes)
-    }
-
     /// The block `microkernel`'s units sum of `problem`, over `space`, on `hw`: its settings'
     /// block, each side a whole number of the reads of its [`vector_region`](Self::vector_region),
     /// and a step of `K` as deep as those reads. Shared with the cube staged register routine,
@@ -293,7 +287,7 @@ impl Routine for UnitRegistersMatmulRoutine {
         };
         let microkernel = UnitRegistersMicrokernel::best(hw, &item, &settings.microkernel)?;
         let planes = settings.planes;
-        let plane_width = Self::plane_width(hw, planes.count());
+        let plane_width = hw.unit_plane_width(planes.count());
         let blocks_per_plane = settings.fitted_blocks_per_plane(problem.n, plane_width);
         let partitioning = view.plane_partitioning(
             microkernel.tiling().units_distributed(N, blocks_per_plane),

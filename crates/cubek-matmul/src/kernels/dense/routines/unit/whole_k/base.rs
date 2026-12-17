@@ -224,9 +224,7 @@ impl Routine for UnitWholeKMatmulRoutine {
         let microkernel =
             UnitRegistersMicrokernel::best(hw, &item, &settings.block.microkernel(hw, &item))?;
         let planes = settings.planes.get();
-        let plane_width = (hw.properties.hardware.max_units_per_cube / planes as u32)
-            .min(hw.dispatch_plane_size())
-            .max(1);
+        let plane_width = hw.unit_plane_width(planes);
         let partitioning = view.plane_partitioning(
             microkernel
                 .tiling()

@@ -12,7 +12,7 @@ use cubecl::prelude::SequenceArg;
 use cubecl::tile::launch::{Decline, VectorRequirement, Vectorization};
 use cubecl::tile::ops::matmul::LhsVectorDimension;
 use cubecl::tile::stage::Pipelining;
-use cubek_matmul::kernels::{UnitRegistersMatmulRoutine, UnitRegistersMatmulRoutineSettings};
+use cubek_matmul::kernels::UnitRegistersMatmulRoutineSettings;
 use cubek_microkernel::matmul::cube::MatmulPlaneLayout;
 use cubek_microkernel::matmul::unit::{UnitRegistersMicrokernel, UnitRegistersMicrokernelSettings};
 use cubek_microkernel::matmul::{MatmulDim, MatmulOperand};
@@ -224,7 +224,7 @@ impl Routine for PlaneWindowConvRoutine {
             UnitRegistersMicrokernel::best(hw, &problem.work_item(), &block.microkernel)?;
         let dimensions = roles.dimensions();
         let planes = settings.planes;
-        let plane_width = UnitRegistersMatmulRoutine::plane_width(hw, planes.count());
+        let plane_width = hw.unit_plane_width(planes.count());
         let blocks = block.fitted_blocks_per_plane(problem.extent(dimensions.n), plane_width);
         let order = Self::plane_deal(hw, problem, &microkernel, blocks, planes).order(
             &roles,
