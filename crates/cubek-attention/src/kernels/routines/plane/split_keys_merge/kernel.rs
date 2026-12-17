@@ -45,3 +45,63 @@ pub fn plane_split_keys_merge_attention_kernel<EA: Float, E: Float, N: Size>(
         merge.splits(),
     );
 }
+
+/// [`plane_split_keys_merge_attention_kernel`], each query's merged row then attending the keys
+/// its sequence's positions append past the cache
+/// ([`AppendedKeys`](crate::kernels::AppendedKeys)), which no slot holds.
+///
+/// - `query`: the attention's query `[b, kv, g, q, d]`, viewed as `out` is, read.
+/// - `key`, `value`: the appended keys `[b, kv, a, d]` and values `[b, kv, a, dv]`, read; a query
+///   sees those up to its position where `causal`, every one otherwise.
+/// - `scale`: what each dot product takes before the softmax.
+/// - the others: as [`plane_split_keys_merge_attention_kernel`]'s.
+#[cube(launch_unchecked)]
+pub fn plane_split_keys_merge_attention_appended_kernel<
+    EA: Float,
+    E: Float,
+    QE: Float,
+    KE: Float,
+    VE: Float,
+    N: Size,
+>(
+    out: &mut Tensor<E>,
+    logsumexp: ComptimeOption<&mut Tensor<EA>>,
+    slot_out: &mut Tensor<Vector<EA, N>>,
+    slot_max: &mut Tensor<EA>,
+    slot_sum: &mut Tensor<EA>,
+    query: &Tensor<QE>,
+    key: &Tensor<KE>,
+    value: &Tensor<VE>,
+    scale: f32,
+    partitioning: Partitioning,
+    #[comptime] causal: bool,
+    #[comptime] head_dim: usize,
+    #[comptime] merge: PlaneSplitKeysMergeMicrokernel,
+    #[define(EA, E, QE, KE, VE)] _elements: [ElemType; 5],
+) {
+    let cube = partitioning.walk().region(0);
+    let slot_box = SlotBox::new::<EA>(
+        slot_max,
+        cube.origin(B),
+        cube.origin(KV),
+        cube.origin(G),
+        cube.origin(Q),
+        merge.queries(),
+    );
+
+    merge.runtime().merge_appended::<EA, E, QE, KE, VE, N>(
+        slot_out,
+        slot_max,
+        slot_sum,
+        query,
+        key,
+        value,
+        out,
+        logsumexp,
+        &slot_box,
+        merge.splits(),
+        scale,
+        causal,
+        head_dim,
+    );
+}

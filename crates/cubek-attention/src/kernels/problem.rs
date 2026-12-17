@@ -61,7 +61,60 @@ pub struct AttentionRoutineProblem {
     /// The bytes of the caller's workspace where one is attached: what a launch that keeps
     /// partials, counters or a converted query there needs.
     pub workspace: Option<AttentionWorkspaceBytes>,
+    /// Keys and values the queries' own positions append past the attended ones, which no cache
+    /// holds yet ([`AppendedKeys`]): [`visibility`](Self::visibility) then says which of the
+    /// cache's keys a query sees, and this which of its own.
+    pub appended: Option<AppendedKeys>,
 }
+
+/// Keys and values that follow each sequence's attended ones, one at each of the call's query
+/// positions: what a step that has not stored its own keys yet attends after its cache. It is
+/// the attention FlashAttention's `flash_attn_with_kvcache(k=, v=)` computes, without the write
+/// of the keys into the cache that call makes first. Every query sees every key of the cache,
+/// and, of its own, those up to its position where `causal` (the queries are the last positions,
+/// so the diagonal is the bottom-right one), every one otherwise.
+///
+/// The partial routines walk the cache, and the split-keys merge, which reads the slots they
+/// leave, attends the appended keys before it normalizes. A routine that writes its output in its
+/// own launch declines them ([`APPENDED_KEYS_MERGED_APART`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AppendedKeys {
+    /// Whether a query sees only its own position's key and those before it.
+    pub causal: bool,
+}
+
+impl AppendedKeys {
+    /// The appended keys of a call whose keys `visibility` says a query sees, and which of the
+    /// cache's keys it then sees: every one.
+    ///
+    /// # Errors
+    ///
+    /// [`APPENDED_KEYS_UNPLACED`], for a window, or queries placed first.
+    pub fn of(visibility: AttentionVisibility) -> Result<(Self, AttentionVisibility), Decline> {
+        let causal = match visibility {
+            AttentionVisibility::Attended => false,
+            AttentionVisibility::Causal {
+                queries: QueryPlacement::Last,
+            } => true,
+            _ => return Err(APPENDED_KEYS_UNPLACED),
+        };
+        Ok((Self { causal }, AttentionVisibility::Attended))
+    }
+}
+
+/// What an attention over appended keys declines: a window, which would hide some of the cache's
+/// keys, or queries placed first, which the cache's keys would follow.
+pub const APPENDED_KEYS_UNPLACED: Decline = Decline::Unserved {
+    why: "keys appended past the cache are seen by every query, or causally by queries placed \
+          last, under no window",
+};
+
+/// What a routine that writes its output in its own launch declines: keys appended past the cache,
+/// which only the split-keys merge attends.
+pub const APPENDED_KEYS_MERGED_APART: Decline = Decline::Unserved {
+    why: "keys appended past the cache are attended by the split-keys merge, after a partial \
+          routine",
+};
 
 /// How an attention's queries lie.
 ///
@@ -152,6 +205,19 @@ impl AttentionRoutineProblem {
             }
         }
         classes
+    }
+
+    /// Nothing, where no keys are appended past the cache: what a routine that writes its output
+    /// in its own launch checks as it prepares, the split-keys merge alone attending them.
+    ///
+    /// # Errors
+    ///
+    /// [`APPENDED_KEYS_MERGED_APART`].
+    pub fn admit_unappended(&self) -> Result<(), Decline> {
+        match self.appended {
+            Some(_) => Err(APPENDED_KEYS_MERGED_APART),
+            None => Ok(()),
+        }
     }
 
     /// Nothing, where the workspace attached to this problem holds `required`, or where `required`
@@ -372,6 +438,7 @@ impl AttentionRoutineProblem {
             },
             distinct_query_count: batch * heads * queries * head,
             workspace: None,
+            appended: None,
         }
     }
 }

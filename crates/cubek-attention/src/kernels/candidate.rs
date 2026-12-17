@@ -157,6 +157,7 @@ mod tests {
             None,
             false,
             biased,
+            false,
             QueryLayout::Dense {
                 dimension: QueryDimension::new(seq, visibility),
             },

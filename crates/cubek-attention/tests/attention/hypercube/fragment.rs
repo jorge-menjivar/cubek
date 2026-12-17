@@ -5,9 +5,10 @@ use cubek_attention::{AttentionKernel, AttentionRoutineSettings};
 use cubek_test_utils::ScopeChecker;
 
 use crate::attention::{
-    DECODE_WINDOWED_LONG, Forward, PROMPT_SUNK_FP8, PROMPT_WIDE, PROMPT_WINDOWED_FIRST_LONG,
-    PROMPT_WINDOWED_LONG, PROMPTS, PROMPTS_DISTANCE, PROMPTS_WIDE_FP8, PROMPTS_WIDE_PER_TENSOR,
-    PROMPTS_WINDOWED_LONG_DISTANCE, VERIFY_DISTANCE, VERIFY_HEAD_DIM_256, VERIFY_HEAD_DIM_256_FP8,
+    APPENDED, DECODE_WINDOWED_LONG, Forward, PROMPT_SUNK_FP8, PROMPT_WIDE,
+    PROMPT_WINDOWED_FIRST_LONG, PROMPT_WINDOWED_LONG, PROMPTS, PROMPTS_DISTANCE, PROMPTS_WIDE_FP8,
+    PROMPTS_WIDE_PER_TENSOR, PROMPTS_WINDOWED_LONG_DISTANCE, VERIFY_DISTANCE, VERIFY_HEAD_DIM_256,
+    VERIFY_HEAD_DIM_256_FP8,
 };
 
 /// The routine's lead, merged, on every prompt case.
@@ -143,4 +144,12 @@ fn multi_head_hypercube_fragment_adds_a_distance_bias() {
         )
     });
     forward.check(forward.at(multi_head, &[VERIFY_DISTANCE]));
+}
+
+/// The routine's lead over every case whose own keys and values follow the cache's, merged with
+/// them by the split-keys merge.
+#[test]
+fn the_hypercube_fragment_routine_attends_appended_keys() {
+    let forward = Forward::new(AttentionKernel::HypercubeFragmentPartial);
+    forward.check(forward.at_its_lead(&APPENDED));
 }

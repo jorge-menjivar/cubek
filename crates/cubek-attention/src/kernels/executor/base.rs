@@ -725,7 +725,8 @@ mod tests {
     use super::*;
     use crate::kernels::test_support::{cached, offering, offering_fp8, qwen};
     use crate::kernels::{
-        ATTENTION_EXTENT_EMPTY, ATTENTION_WORKSPACE_ABSENT, ATTENTION_WORKSPACE_SHORT,
+        APPENDED_KEYS_MERGED_APART, ATTENTION_EXTENT_EMPTY, ATTENTION_WORKSPACE_ABSENT,
+        ATTENTION_WORKSPACE_SHORT, AppendedKeys, AttentionVisibility,
         CubeShuffleAttentionRoutineSettings, CubeStagedAttentionRoutineSettings,
         HypercubeFragmentPartialAttentionRoutineSettings, HypercubeShuffleAttentionRoutineSettings,
         HypercubeStreamFragmentAttentionRoutineSettings, KeyFixup, KvBitWidths, PackedLayout,
@@ -734,7 +735,11 @@ mod tests {
     use cubecl::ir::{ElemType, FloatKind};
     use cubek_std::devices;
 
-    const RACES: [AttentionRace; 2] = [AttentionRace::OneQuery, AttentionRace::ManyQueries];
+    const RACES: [AttentionRace; 3] = [
+        AttentionRace::OneQuery,
+        AttentionRace::ManyQueries,
+        AttentionRace::AppendedKeys,
+    ];
 
     /// One setting of every kernel: its default.
     fn defaults() -> [AttentionRoutineSettings; 7] {
@@ -1054,6 +1059,57 @@ mod tests {
         let declined = AttentionExecutor::prepare(&hw, &settings, &problem);
 
         assert_eq!(declined.err(), Some(ATTENTION_WORKSPACE_ABSENT));
+    }
+
+    /// Keys appended past the cache are attended by the split-keys merge alone: every kernel that
+    /// writes its output in its own launch declines them at every setting, and the partial kernels,
+    /// merged by a second launch, prepare at some, their merge attending them, at a decode step and
+    /// a prompt's chunk alike.
+    #[test]
+    fn only_the_partial_kernels_take_appended_keys() {
+        let appended = |queries| AttentionRoutineProblem {
+            appended: Some(AppendedKeys { causal: true }),
+            visibility: AttentionVisibility::Attended,
+            ..qwen(queries, 512).unbounded()
+        };
+        let hw = offering(devices::h100(), 16);
+        for problem in [appended(1), appended(64)] {
+            for kernel in AttentionKernel::ALL {
+                let prepared: Vec<_> = AttentionExecutor::settings(&hw, kernel)
+                    .iter()
+                    .map(|settings| AttentionExecutor::prepare(&hw, settings, &problem))
+                    .collect();
+                match kernel {
+                    AttentionKernel::HypercubeShufflePartial
+                    | AttentionKernel::HypercubeFragmentPartial => {
+                        let served = prepared.iter().find_map(|prepared| prepared.as_ref().ok());
+                        let served = served.unwrap_or_else(|| {
+                            panic!("{kernel} serves {} queries", problem.query_count)
+                        });
+                        let merge = match served.blueprint() {
+                            AttentionPreparedBlueprint::HypercubeShufflePartial(split) => {
+                                split.merge.0
+                            }
+                            AttentionPreparedBlueprint::HypercubeFragmentPartial(split) => {
+                                split.merge.0
+                            }
+                            _ => panic!("{kernel} prepares a split"),
+                        };
+                        let merged = merge.appended.expect("the merge attends them");
+                        assert!(merged.causal, "{kernel}");
+                    }
+                    _ => {
+                        for declined in prepared {
+                            assert_eq!(
+                                declined.err(),
+                                Some(APPENDED_KEYS_MERGED_APART),
+                                "{kernel}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Every kernel, pinned, declines a problem of no sequence as unsupported, the stream routine,

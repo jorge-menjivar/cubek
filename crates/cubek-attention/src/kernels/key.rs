@@ -7,8 +7,8 @@
 //! alone, because the key is the whole of what cubecl hands a priority function.
 
 use crate::kernels::{
-    ATTENTION_GROUP_UNEVEN, AttentionCacheLayout, AttentionRoutineProblem, AttentionScoring,
-    AttentionVisibility, AttentionWorkspaceBytes, QueryLayout, ScoreScale,
+    ATTENTION_GROUP_UNEVEN, AppendedKeys, AttentionCacheLayout, AttentionRoutineProblem,
+    AttentionScoring, AttentionVisibility, AttentionWorkspaceBytes, QueryLayout, ScoreScale,
 };
 use cubecl::ir::ElemType;
 use cubecl::tile::launch::Decline;
@@ -95,6 +95,10 @@ pub struct AttentionKey {
     /// Whether a distance bias weighs the seen scores: it is read a cell a score and leaves no
     /// step unmasked, so a winner measured without one does not serve it.
     pub biased: bool,
+    /// Whether the queries' own keys follow the attended ones, which no cache holds yet
+    /// ([`AppendedKeys`]): only the partial routines, merged by the split-keys merge, attend them,
+    /// so a winner measured without them may not serve.
+    pub appended: bool,
     /// How the queries lie, their total at its bucket where they lie end to end: the routines
     /// that merge split keys outside the tiles decline queries end to end, so a winner measured
     /// on one does not serve the other.
@@ -107,8 +111,8 @@ pub struct AttentionKey {
 impl AttentionKey {
     /// The key of `problem` scored as `scoring` says, masked where `masked` holds, over the first
     /// `depth_count` keys: its queries, its depth and the total of queries end to end at their
-    /// buckets. `scoring` is the caller's: the problem's visibility is the one its query dimension
-    /// reads.
+    /// buckets, and whether keys are appended past its cache. `scoring` is the caller's: the
+    /// problem's visibility is the one its query dimension reads.
     pub fn at_depth(
         problem: &AttentionRoutineProblem,
         scoring: AttentionScoring,
@@ -145,6 +149,7 @@ impl AttentionKey {
             page_size,
             masked,
             false,
+            problem.appended.is_some(),
             query_layout,
             problem.workspace.is_some(),
         )
@@ -178,7 +183,8 @@ impl TryFrom<&AttentionKey> for AttentionRoutineProblem {
     /// # Errors
     ///
     /// [`ATTENTION_GROUP_UNEVEN`], where the key's query heads do not split evenly over its key
-    /// heads.
+    /// heads; [`APPENDED_KEYS_UNPLACED`](crate::kernels::APPENDED_KEYS_UNPLACED), where it appends
+    /// keys past the cache under a window or with its queries placed first.
     fn try_from(key: &AttentionKey) -> Result<Self, Decline> {
         let group = key.group().ok_or(ATTENTION_GROUP_UNEVEN)?;
         let elements = key.elements;
@@ -187,6 +193,14 @@ impl TryFrom<&AttentionKey> for AttentionRoutineProblem {
             key.query_layout
                 .dimension()
                 .read(group, key.query_count, key.visibility);
+        // Over appended keys, a query sees every key of the cache.
+        let (visibility, appended) = match key.appended {
+            true => {
+                let (appended, cache) = AppendedKeys::of(key.visibility)?;
+                (cache, Some(appended))
+            }
+            false => (visibility, None),
+        };
         let distinct_query_count = match key.query_layout {
             QueryLayout::EndToEnd { total_count } => key.head_count * total_count,
             QueryLayout::Dense { .. } => key.batch_count * key.head_count * key.query_count,
@@ -228,6 +242,7 @@ impl TryFrom<&AttentionKey> for AttentionRoutineProblem {
             workspace: key
                 .has_workspace
                 .then_some(AttentionWorkspaceBytes::UNBOUNDED),
+            appended,
         })
     }
 }

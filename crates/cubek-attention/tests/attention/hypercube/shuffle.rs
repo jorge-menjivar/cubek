@@ -5,7 +5,7 @@ use cubek_attention::AttentionKernel;
 use cubek_test_utils::ScopeChecker;
 
 use crate::attention::{
-    DECODE, DECODE_WINDOWED, DECODE_WINDOWED_LONG, DECODE_WINDOWED_LONG_PAGED,
+    APPENDED, DECODE, DECODE_WINDOWED, DECODE_WINDOWED_LONG, DECODE_WINDOWED_LONG_PAGED,
     DECODE_WINDOWED_TINY_LONG, DECODES, DECODES_DISTANCE, DECODES_WIDE_FP8,
     DECODES_WIDE_PAGED_DISTANCE, DECODES_WIDE_PER_TENSOR, DECODES_WINDOWED_LONG_DISTANCE, Forward,
 };
@@ -109,4 +109,20 @@ fn the_last_arrival_routine_adds_a_distance_bias() {
     forward.check(forward.at_its_lead(&DECODES_DISTANCE));
     forward.check(forward.at_its_lead(&DECODES_WIDE_PAGED_DISTANCE));
     forward.check(forward.at_its_lead(&DECODES_WINDOWED_LONG_DISTANCE));
+}
+
+/// Every setting of the split-keys partial over every case whose own keys and values follow the
+/// cache's: the merge attends them after the slots, which hold the cache's alone.
+#[test]
+fn every_partial_setting_attends_appended_keys() {
+    let partial = Forward::new(AttentionKernel::HypercubeShufflePartial);
+    partial.check_some(partial.at_every_setting(&APPENDED));
+}
+
+/// The heuristic over every case whose own keys and values follow the cache's: it runs the
+/// partial routines, which alone serve them.
+#[test]
+fn the_heuristic_attends_appended_keys() {
+    let forward = Forward::new(AttentionKernel::HypercubeShufflePartial);
+    forward.check(forward.heuristic(&APPENDED));
 }

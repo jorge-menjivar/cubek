@@ -10,9 +10,10 @@ use crate::kernels::{
     HypercubeStreamFragmentAttentionRoutineSettings, UnitAttentionRoutineSettings,
 };
 
-const RACES: [(&str, AttentionRace); 2] = [
+const RACES: [(&str, AttentionRace); 3] = [
     ("one query", AttentionRace::OneQuery),
     ("many queries", AttentionRace::ManyQueries),
+    ("appended keys", AttentionRace::AppendedKeys),
 ];
 const CACHES: [(&str, CacheKind); 2] = [("float", CacheKind::Float), ("packed", CacheKind::Packed)];
 

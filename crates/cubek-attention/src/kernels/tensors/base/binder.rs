@@ -89,11 +89,23 @@ impl AttentionArrivingSlots {
 
 /// The plain tensors a merge written by hand reads and writes: the output, `[b, kv, g, q, dv]` at
 /// its own strides, each query's logsumexp, `[b, kv, g, q]` at its own, where the attention writes
-/// it, and the slots' outputs, maxes and sums.
+/// it, and the slots' outputs, maxes and sums; and, where keys are appended past the cache, what
+/// the merge attends them with.
 pub struct AttentionMergeArgs {
     pub out: TensorArg,
     pub logsumexp: Option<TensorArg>,
     pub slots: [TensorArg; 3],
+    pub appended: Option<AttentionAppendedArgs>,
+}
+
+/// What a merge attends the keys appended past the cache with: the query as stored,
+/// `[b, kv, g, q, d]` as the output is viewed, the appended keys `[b, kv, a, d]` and values
+/// `[b, kv, a, dv]`, each at its own strides, and the scale each dot product takes.
+pub struct AttentionAppendedArgs {
+    pub query: TensorArg,
+    pub key: TensorArg,
+    pub value: TensorArg,
+    pub scale: f32,
 }
 
 /// Binds the tensors of one attention as a launch reads them, and carves the views a launch keeps
@@ -159,7 +171,25 @@ impl<'a> AttentionBinder<'a> {
                 .as_ref()
                 .map(|view| view.binding().clone().into_tensor_arg()),
             slots: slots.to_args(),
+            appended: self.tensors.appended.as_ref().map(|(key, value)| {
+                let arg = |tensor: &PlainTensor| tensor.binding().clone().into_tensor_arg();
+                AttentionAppendedArgs {
+                    query: arg(&self.tensors.query),
+                    key: arg(key),
+                    value: arg(value),
+                    scale: self.scale(),
+                }
+            }),
         }
+    }
+
+    /// The scale each dot product takes before the softmax, read off the keys' head dim, not the
+    /// query's, which the QJL fix-up widens.
+    fn scale(&self) -> f32 {
+        self.tensors
+            .scoring
+            .scale
+            .value_for_head_dim(self.tensors.kv.key_dim())
     }
 
     /// The operands bound as `blueprint` states them, on `grid`: under its partitioning, at its
@@ -347,11 +377,7 @@ impl<'a> AttentionBinder<'a> {
                 AdmittedQueries::Dense => None,
             },
             query_count: self.query_count() as u32,
-            scale: self
-                .tensors
-                .scoring
-                .scale
-                .value_for_head_dim(self.tensors.kv.key_dim()),
+            scale: self.scale(),
         })
     }
 
