@@ -1,6 +1,6 @@
 //! Materialize convolution windows directly into a strided column matrix.
 
-use cubecl::{calculate_cube_count_elemwise, prelude::*, std::FastDivmod};
+use cubecl::{calculate_cube_count_elemwise, ir::FloatKind, prelude::*, std::FastDivmod};
 
 use crate::{ConvolutionArgs, components::ConvSetupError};
 
@@ -10,7 +10,8 @@ pub struct Im2colTensors {
     pub columns: TensorBinding,
 }
 
-/// Gather F32 convolution windows, including padding, with one write per output element.
+/// Gather convolution windows of any float element, including padding, with one write per
+/// output element.
 ///
 /// Both bindings may be strided. The output's row pitch is preserved, so callers can
 /// pass the matrix straight to matmul without an intermediate reshape copy.
@@ -23,8 +24,10 @@ pub fn launch_im2col<const N: usize>(
     dtype: ElemType,
 ) -> Result<(), ConvSetupError> {
     let Im2colTensors { input, columns } = tensors;
-    if dtype != f32::elem_type_native()
-        || !(1..=3).contains(&N)
+    if !matches!(
+        dtype,
+        ElemType::Float(FloatKind::F32 | FloatKind::F16 | FloatKind::BF16)
+    ) || !(1..=3).contains(&N)
         || input.shape.len() != N + 2
         || columns.shape.len() != 2
         || input.tiling.is_tiled()
@@ -55,9 +58,10 @@ pub fn launch_im2col<const N: usize>(
         return Ok(());
     }
     let vector_size = if input.strides[N + 1] == 1 && columns.strides[1] == 1 {
+        // At most 16 bytes a read: four `f32`, eight of a half type.
         client
             .io_optimized_vector_sizes(dtype.size())
-            .filter(|v| *v <= 4)
+            .filter(|v| *v * dtype.size() <= 16)
             .find(|v| {
                 channels.is_multiple_of(*v)
                     && input.strides[..N + 1].iter().all(|s| s.is_multiple_of(*v))
@@ -99,14 +103,15 @@ pub fn launch_im2col<const N: usize>(
         stride,
         padding,
         dilation,
+        dtype,
     );
     Ok(())
 }
 
 #[cube(launch, address_type = "dynamic")]
-fn im2col_kernel<V: Size>(
-    input: &Tensor<Vector<f32, V>>,
-    columns: &mut Tensor<Vector<f32, V>>,
+fn im2col_kernel<E: Float, V: Size>(
+    input: &Tensor<Vector<E, V>>,
+    columns: &mut Tensor<Vector<E, V>>,
     width: FastDivmod<usize>,
     channels: FastDivmod<usize>,
     spatial: Sequence<FastDivmod<usize>>,
@@ -114,6 +119,7 @@ fn im2col_kernel<V: Size>(
     stride: Sequence<usize>,
     padding: Sequence<usize>,
     dilation: Sequence<usize>,
+    #[define(E)] _dtype: ElemType,
 ) {
     let vector_size = columns.vector_size();
     let (row, column) = width.div_mod(ABSOLUTE_POS * vector_size);
@@ -145,7 +151,7 @@ fn im2col_kernel<V: Size>(
         }
     }
     offset += batch * input.stride(0);
-    let mut value = Vector::<f32, V>::new(0.0);
+    let mut value = Vector::<E, V>::new(E::from_int(0));
     if valid {
         value = input[offset / vector_size];
     }
